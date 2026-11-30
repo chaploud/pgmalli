@@ -90,7 +90,7 @@ In `deps.edn`'s `:deps`:
 
 <!-- :test-doc-blocks/skip -->
 ```clojure
-io.github.chaploud/pgmalli {:mvn/version "0.4.0"}
+io.github.chaploud/pgmalli {:mvn/version "0.4.3"}
 ```
 
 pgmalli depends on malli, test.check and jsonista (on babashka, cheshire, which it ships). Add HoneySQL for `pgmalli.core` and
