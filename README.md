@@ -90,7 +90,7 @@ In `deps.edn`'s `:deps`:
 
 <!-- :test-doc-blocks/skip -->
 ```clojure
-io.github.chaploud/pgmalli {:mvn/version "0.4.3"}
+io.github.chaploud/pgmalli {:mvn/version "0.4.4"}
 ```
 
 pgmalli depends on malli, test.check and jsonista (on babashka, cheshire, which it ships). Add HoneySQL for `pgmalli.core` and
@@ -482,7 +482,7 @@ A `[:ref ...]` to your own schema needs a registry holding it (without one, mall
 | malli | 0.20.0 and later |
 | HoneySQL | 2.4.1066 and later |
 | next.jdbc | 1.3.1048 and later |
-| pgjdbc | 42.7.8 and later |
+| pgjdbc | 42.7.15 and later |
 | babashka | the latest (what CI runs), for everything but JDBC |
 
 CI tests the oldest versions listed here.

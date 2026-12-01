@@ -157,12 +157,18 @@
 
 (deftest an-enum-pgjdbc-names-as-a-type-getarray-decodes-reads-as-keywords
   (when *db*
-    (exec-sql! "CREATE SCHEMA e; CREATE TYPE e.int4 AS ENUM ('a'); CREATE TYPE e.uuid AS ENUM ('x');")
-    (with-open [con (jdbc/get-connection (datasource))]
-      (jdbc/execute! con ["SET search_path TO e"])
-      (doseq [threshold [0 -1]]
-        (is (= [:a nil] (read-array #'pgmalli.jdbc/read-array con "'{a,NULL}'::e.int4[]" threshold #{"int4"})))
-        (is (= [:x] (read-array #'pgmalli.jdbc/read-array con "'{x}'::e.uuid[]" threshold #{"uuid"})))))))
+    (exec-sql! "CREATE SCHEMA e; CREATE TYPE e.int4 AS ENUM ('a'); CREATE TYPE e.uuid AS ENUM ('x');
+                CREATE TABLE e.t (i e.int4, u e.uuid);")
+    (let [enums (:pgmalli.jdbc/builder (meta (pgmalli.jdbc/builder (generated {:db *db*} "e"))))]
+      ;; pgjdbc names e.int4 as int4 where the search_path finds it, "e"."int4" where it does not:
+      ;; pg_catalog goes first unless the search_path names it
+      (doseq [path ["e" "e, pg_catalog" "public"]
+              threshold [0 -1]]
+        (testing (str path " " threshold)
+          (with-open [con (jdbc/get-connection (datasource))]
+            (jdbc/execute! con [(str "SET search_path TO " path)])
+            (is (= [:a nil] (read-array #'pgmalli.jdbc/read-array con "'{a,NULL}'::e.int4[]" threshold enums)))
+            (is (= [:x] (read-array #'pgmalli.jdbc/read-array con "'{x}'::e.uuid[]" threshold enums)))))))))
 
 (deftest a-schema-read-failing-over-jdbc-says-what-pgmalli-needs
   (when *db*

@@ -3,6 +3,15 @@
 pgmalli follows [semantic versioning](https://semver.org). Before 1.0, a minor release may
 break what [Stability](README.md#stability) lists; its entry says what to do.
 
+## 0.4.4
+
+* The oldest pgjdbc supported is 42.7.15, from 42.7.8: it fixes security vulnerabilities of every
+  version before it. pgjdbc is your dependency, which raising pgmalli does not raise: raise it to
+  42.7.15. Its [release notes](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15) say what
+  it changes (an `ssl` value but `true`, `false` or empty, without `sslmode`, now fails to connect).
+* pgmalli itself is as in 0.4.3, whose `builder` reads rows through pgjdbc 42.7.15 alike; the
+  generated file needs no regenerating.
+
 ## 0.4.3
 
 * `builder` reads an array of `integer`, `bigint`, `real`, `double precision`, `boolean`, `text`,
