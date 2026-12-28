@@ -730,7 +730,8 @@
                [{:select [[[:lower :?x] :v]]} ["A" :A (pg-object "int4range" "[1,3)") (pg-object "int4multirange" "{[1,3)}") 1 1.5M true]]
                [{:select [[[:upper :?x] :v]]} ["A" 1]]
                [{:select [[[:bool :?x] :v]]} ["t" (int 1) :t]] [{:select [[[:date :?x] :v]]} ["2026-01-01" :2026-01-01]]
-               [{:select [[[:uuid :?x] :v]]} [:a]] [{:select [[[:text :?x] :v]]} [:a "a"]] [{:select [[[:citext :?x] :v]]} [nil :a "a"]]
+               ;; of 16 bytes: PostgreSQL 19 has a function uuid(bytea)
+               [{:select [[[:uuid :?x] :v]]} [:abcdefghijklmnop]] [{:select [[[:text :?x] :v]]} [:a "a"]] [{:select [[[:citext :?x] :v]]} [nil :a "a"]]
                [{:insert-into [[:edges [:id :s]] {:values [[7 :?x]]}]} ["a" nil]] [{:insert-into [[:edges [:id]] {:values [[:?x]]}]} [8 nil "a"]]]
               :let [t (:x (:args (h/analyze reg q)))]
               v vs]

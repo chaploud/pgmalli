@@ -10,7 +10,7 @@ Refused now, as PostgreSQL refuses it or stores something else:
 * A vector of values written into a string column (`{:set {:nick ["a" "b"]}}`), which PostgreSQL
   stores as the row's text, `(a,b)`: `:unlifted-value`. Write one value, or `[:lift v]`.
 * nil or a keyword as the argument of a call of a type's name that no one function takes it for
-  (`[:uuid :?x]`, `[:bool :?x]`): write `[:cast :?x :uuid]`.
+  (`[:bool :?x]`; `[:uuid :?x]` before PostgreSQL 19): write `[:cast :?x :bool]`.
 * A number to `lower(?)` and `upper(?)`, which are typed now, and a number past `real`'s range in a
   `real[]`.
 * NULL written into a column of PostgreSQL 18's `NOT NULL ... NOT VALID`.

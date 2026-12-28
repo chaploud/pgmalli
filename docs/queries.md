@@ -388,7 +388,7 @@ unique`). That is a function's `"any"` argument (`concat`, `format`, `jsonb_buil
 `json_build_array`, `num_nulls`), a polymorphic one nothing else binds (`cardinality(?)`,
 `array_to_string(?, ',')`), and one whose candidates share no one type for an untyped value
 (`unnest(?)`: `anyarray`, `anymultirange`, `tsvector`; `date_trunc('day', ?)`), and that of a
-call of a type's name no one function takes it for (`[:uuid :?x]`: write `[:cast :?x :uuid]`). Its
+call of a type's name no one function takes it for (`[:bool :?x]`: write `[:cast :?x :bool]`). Its
 schema carries `:pgmalli/type-from-value`, the function's name, for a sender of its own (one sending an
 array as untyped text, `'{1,2}'`) to tell. Where its other uses take only values sent untyped
 (an enum column's keyword label), it is an `:undetermined-type` problem: cast it in the query
