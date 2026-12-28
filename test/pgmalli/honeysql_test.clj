@@ -3520,11 +3520,18 @@
                       [{:select [:r] :from [:t] :where [:= :r [:any :?x]]} {} {[inf] true}]
                       [(call :lower) {} {"A" true :A true nil true 1 false 1.5M false}]
                       [(call :uuid) {} {nil false}] [(call :bool) {} {nil false}] [(call :inet) {} {nil false}]
+                      [(call :point) {} {"(1,2)" true :a false nil false}] [(call :money) {} {"1.00" true nil false}]
                       [(call :date) {} {nil true}] [(call :citext) {} {nil true :a true}]
                       [(call :uuid) {:format {:inline true}} {nil true}]]
             :let [t (:x (:args (h/analyze reg q o)))]
             [v taken?] vs]
       (is (= taken? (m/validate t v {:registry reg})) (pr-str q o v)))))
+
+(deftest an-argument-of-a-column-pgmalli-does-not-type-goes-typed-where-a-value-tells-the-type
+  (let [reg (registry-18 [:g [:maybe [:any {:pg/type "public.geometry"}]]] [:n [:some {:pg/type "ltree"}]])]
+    (doseq [c [:g :n], f [:concat :uuid]
+            q [{:update :t :set {c :?x} :returning [[[f :?x] :v]]} {:select [[[f :?x] :v]] :from [:t] :where [:= c :?x]}]]
+      (is (= [] (:problems (h/analyze reg q))) (pr-str q)))))
 
 (deftest an-insert-of-a-values-query-is-read-as-one-of-values
   (doseq [[target rows] [[[:users [:id :score]] [[1 :?x] [2 :?x]]] [[:users [:id :score]] [["a" 2]]]

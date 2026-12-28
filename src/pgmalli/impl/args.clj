@@ -521,7 +521,7 @@
                 by-value? (and call (syntax/param-key k) (not elements?) (not (:inline (:format opts))) (not (and (= "json" n) (some #(<= 17 (parse-long %)) (::query/versions registry)))) (not (accept/string-type? n))
                                (or (empty? (resolve/candidates os 1)) (resolve/untyped-refused? :functions [:free] 0 os)))]]
       (cond
-        by-value? [k (or (typed-only t) (jdbc/typed-where any?)) {:typed-only n}]
+        by-value? [k (typed-only t) {:typed-only n}]
         (or (syntax/param-key k) elements?)
         [k (if elements?
              (cast-arrays registry s t opts)
@@ -955,7 +955,7 @@
       :or (some-> (seq (keep typed-only (shape/alternatives t))) (shape/either nil))
       :enum (let [ls (remove keyword? (shape/entries t))]
               (when (seq ls) (into (enum-head t) ls)))
-      (:any :some) nil
+      (:any :some) (jdbc/typed-where any?)
       (when-not (jdbc/untyped-kinds (shape/kind t)) t))))
 
 (defn- with-facts

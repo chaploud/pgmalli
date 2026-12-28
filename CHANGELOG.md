@@ -3,6 +3,33 @@
 pgmalli follows [semantic versioning](https://semver.org). Before 1.0, a minor release may
 break what [Stability](README.md#stability) lists; its entry says what to do.
 
+## 0.4.5
+
+Refused now, as PostgreSQL refuses it or stores something else:
+
+* A vector of values written into a string column (`{:set {:nick ["a" "b"]}}`), which PostgreSQL
+  stores as the row's text, `(a,b)`: `:unlifted-value`. Write one value, or `[:lift v]`.
+* nil or a keyword as the argument of a call of a type's name that no one function takes it for
+  (`[:uuid :?x]`, `[:bool :?x]`): write `[:cast :?x :uuid]`.
+* A number to `lower(?)` and `upper(?)`, which are typed now, and a number past `real`'s range in a
+  `real[]`.
+* NULL written into a column of PostgreSQL 18's `NOT NULL ... NOT VALID`.
+* `[:insert-into [target {:values rows}]]` is checked as `:values` beside `:insert-into` is.
+
+Taken now:
+
+* An array of more dimensions than one in the document of `jsonb_populate_record` and its like.
+* `{:with-columns [[:a [:numeric 10 2]]]}`, which was a false `:literal-type`.
+
+And:
+
+* The generated file marks a `NOT NULL ... NOT VALID` column (`:pg/not-null-not-valid`) and a
+  foreign key of a `PERIOD` (`:period`), both PostgreSQL 18's: regenerate it if you have them. It is
+  otherwise the same.
+* An array argument is checked with about a fifth of the time and allocation, of 1000 elements.
+* pgmalli depends on malli 0.20.4 and jsonista 1.1.1.
+* What pgmalli does not check is listed whole in [Not checked](docs/queries.md#not-checked).
+
 ## 0.4.4
 
 * The oldest pgjdbc supported is 42.7.15, from 42.7.8: it fixes security vulnerabilities of every
