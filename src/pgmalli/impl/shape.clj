@@ -125,11 +125,11 @@
           (and (vector? s) (= :any (first s))) (assoc s 0 :some)
           :else s)))
 
-(defn takes-null?
-  "Whether a write may put NULL into a column of schema s: a nullable one, but not one of a NOT
-   NULL NOT VALID constraint, which rows from before it alone may leave NULL."
+(defn as-written
+  "Column schema s as a write holds it: without NULL where a NOT NULL NOT VALID constraint leaves it
+   to the rows from before it."
   [s]
-  (and (maybe? s) (not (:pg/not-null-not-valid (column-props s)))))
+  (if (:pg/not-null-not-valid (column-props s)) (not-null s) s))
 
 (defn column-props
   "Properties of a column schema, looking through [:maybe ...]."

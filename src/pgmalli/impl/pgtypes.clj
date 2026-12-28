@@ -90,6 +90,7 @@
   (cond
     (set? x) ::ragged
     (not (nested? x)) []
+    (not-any? #(or (set? %) (nested? %)) x) [(count x)]
     :else
     (let [ds (distinct (map dimensions x))]
       (cond (empty? ds) [0]
@@ -101,7 +102,8 @@
    multi-dimensional array) its innermost ones; nil where its dimensions are ragged."
   [v]
   (when-not (= ::ragged (dimensions (if (set? v) (vec v) v)))
-    (into [] (remove nested?) (rest (tree-seq nested? seq (vec v))))))
+    (letfn [(innermost [v] (if (some nested? v) (into [] (mapcat innermost) v) v))]
+      (innermost v))))
 
 (def ^:private array-schema
   "[:pg/array t]: an array argument: a vector or a seq of t's (of vectors, all as long, a

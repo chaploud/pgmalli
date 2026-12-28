@@ -270,7 +270,7 @@
                            (and (shape/written-by-database? cp)
                                 (not (and overriding? (= :insert how) (= :always (:pg/identity cp)))))
                            {:kind :read-only-column :table table :column col}
-                           (and (syntax/null-value? v format) (not (shape/takes-null? s)) (not (shape/filled-by-trigger? (query/table-props registry table) how)))
+                           (and (syntax/null-value? v format) (not (shape/maybe? (shape/as-written s))) (not (shape/filled-by-trigger? (query/table-props registry table) how)))
                            {:kind :not-null-violation :table table :column col :clause clause}
                            ;; HoneySQL writes a map as a subquery and a vector of values as a row, (?, ?), which
                            ;; a column of a type accept answers for takes not (one of a row type may take the row),

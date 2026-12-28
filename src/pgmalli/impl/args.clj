@@ -529,7 +529,7 @@
                     (< (get refusing x 0) (uses x)) query/nullable)
                 by-value (when (and (syntax/param-key k) (not elements?)) (some-> (calls x) typed-call))]]
       (cond
-        by-value [k (or (typed-only t) t) {:typed-only by-value}]
+        by-value [k (or (typed-only t) (jdbc/typed-where any?)) {:typed-only by-value}]
         (or (syntax/param-key k) elements?)
         [k (if elements?
              (cast-arrays registry s t opts)
@@ -552,7 +552,7 @@
   (for [{:keys [x chain assign event] :as a} (syntax/assignments ps)
         :let [{c :schema :keys [table nullable?]} (query/assigned-column registry a)
               ;; a NOT NULL column a BEFORE row trigger may fill: nil goes there for it alone
-              triggers (when (and c nullable? (not (shape/takes-null? c))) (shape/before-triggers (query/table-props registry table) event))
+              triggers (when (and c nullable? (not (shape/maybe? c))) (shape/before-triggers (query/table-props registry table) event))
               t (assigned-type registry a :assign opts)
               t (cond-> t (and triggers (vector? t)) (vary-meta assoc ::before-triggers triggers))
               u (array-arg x #{:unnest})
@@ -664,7 +664,7 @@
                                      :when (and (or (nil? table) (= table t)) schema (= column written))]
                                  [column (if (not nullable?)
                                            false
-                                           (or (when-not (shape/takes-null? schema) (shape/before-triggers (query/table-props registry t) event)) true))]))
+                                           (or (when-not (shape/maybe? schema) (shape/before-triggers (query/table-props registry t) event)) true))]))
               fields (for [[c cs] columns
                            :let [w (get written c)
                                  t (if cs (json-field-type registry cs opts) :any)]]
@@ -836,8 +836,12 @@
         :let [all-ins (if (syntax/param-key a) param-ins literal-ins)
               [ins i] (if (and (syntax/rows-from? n args) (some #{clause} (concat syntax/from-keys syntax/join-keys [:join-by]))) [[(nth all-ins j)] 0] [all-ins j])
               ts (resolve/argument-types ins i os)
-              ;; a function's (lower); an operator's of any type beside is told by its value
-              ts (when-not (and (= :operators kind) (some resolve/any-range? ts)) ts)
+              ts (cond (not-any? resolve/any-range? ts) ts
+                       ;; an operator's of any type beside is told by its value
+                       (= :operators kind) nil
+                       ;; sql/format writes a PGobject as no literal
+                       (:inline (:format opts)) (remove resolve/any-range? ts)
+                       :else ts)
               ss (map #(if (resolve/any-range? %) any-range (query/named-type-schema registry opts %)) ts)
               ;; another parameter of the call is of a type its value picks: refused whatever type it is
               sibling-ins (reduce (fn [inss j] (if (and (not= j i) (= :free (nth ins j)))
@@ -966,7 +970,7 @@
       :or (some-> (seq (keep typed-only (shape/alternatives t))) (shape/either nil))
       :enum (let [ls (remove keyword? (shape/entries t))]
               (when (seq ls) (into (enum-head t) ls)))
-      :any (shape/not-null t)
+      (:any :some) nil
       (when-not (jdbc/untyped-kinds (shape/kind t)) t))))
 
 (defn- with-facts

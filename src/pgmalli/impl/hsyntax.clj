@@ -970,8 +970,13 @@
                                   ;; DISTINCT ON's expressions, then the select list's items
                                   (let [[es items] (distinct-on-parts x)]
                                     (reduce #(walk %1 %2 neg? false true expression?) (reduce #(walk %1 %2 neg? false false expression?) acc es) items))
-                                  ;; a window's :frame ([:rows :between :unbounded-preceding :current-row]) is its own clause
-                                  (reduce (fn [acc e] (if (and (map? x) (= :frame (key e))) (reduce conj! acc (clause-nodes :frame (val e) c expression? nil true)) (walk acc e neg? false top? expression?)))
+                                  (reduce (fn [acc e]
+                                            (case (when (map? x) (key e))
+                                              ;; a window's :frame ([:rows :between :unbounded-preceding :current-row]) is its own clause
+                                              :frame (reduce conj! acc (clause-nodes :frame (val e) c expression? nil true))
+                                              ;; names and types ([:a [:numeric 10 2]]), no expression
+                                              :with-columns acc
+                                              (walk acc e neg? false top? expression?)))
                                           acc
                                           ;; [expr alias], an item of a select list: the alias (:%count.c too) is no expression
                                           (if (and item? (select-list-clauses k) (vector? x) (= 2 (count x)) (alias? (second x)))
@@ -1303,16 +1308,23 @@
 
 (defn written-path
   "path, a path in what query! reads of body, as a path in body as written: through each
-   {:nest q} as-vectors reads as q, each [:position [:in a b]] it reads as [:position a :!in b], and
-   the :values of an INSERT of a VALUES query."
+   {:nest q} as-vectors reads as q, each [:position [:in a b]] it reads as [:position a :!in b], a
+   function's {:distinct x :order-by [...]}, and the :values of an INSERT of a VALUES query."
   [body path]
-  (let [nest? #(and (map? %) (= [:nest] (keys %)))]
+  (let [nest? #(and (map? %) (= [:nest] (keys %)))
+        distinct? #(and (map? %) (contains? % :distinct) (every? #{:distinct :order-by} (keys %)))]
     (loop [node body [i :as more] path out []]
       (cond (nest? node) (recur (:nest node) more (conj out :nest))
             (empty? more) out
             (and (= :values i) (map? node) (:insert-into node) (not (contains? node :values)))
             (recur (last (:insert-into node)) more (conj out :insert-into (dec (count (:insert-into node)))))
             (and (position-in? node) ({1 1 3 2} i)) (let [j ({1 1 3 2} i)] (recur (get-in node [1 j]) (rest more) (conj out 1 j)))
+            ;; [:distinct x], or [:order-by [:distinct x] item ...]
+            (and (distinct? node) (int? i))
+            (let [ob (:order-by node)]
+              (cond (= 1 i) (recur (:distinct node) (drop (if ob 2 1) more) (conj out :distinct))
+                    (sequential? ob) (recur (nth ob (- i 2) nil) (rest more) (conj out :order-by (- i 2)))
+                    :else (recur ob (rest more) (conj out :order-by))))
             :else (recur (if (and (map? node) (int? i)) (nth (seq node) i nil) (get node i)) (rest more) (conj out i))))))
 
 (defn query!

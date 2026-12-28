@@ -3517,6 +3517,32 @@
   (is (= [:insert-into 1 :values 0 0] (syntax/written-path {:insert-into [:t {:values [[:a]]}]} [:values 0 0]))
       "where it is in the query as written"))
 
+(deftest a-not-null-not-valid-column-reads-null-and-takes-none
+  (let [nv (fn [t p] [:maybe [t (assoc p :pg/not-null-not-valid true)]])
+        reg (pgmalli/registry {:registry {:pg.public/t [:map {:pg/table "public.t"} [:n (nv :pg/integer {:pg/type "integer"})] [:g (nv :any {:pg/type "public.geometry"})] [:l (nv :any {:pg/type "ltree"})]]} :enums []})
+        valid? (fn [s v] (m/validate s v {:registry reg}))
+        full {:n 1 :g "g" :l "a"}]
+    (doseq [c [:n :g :l]]
+      (is (valid? (pgmalli/as-read reg :pg.public/t) (assoc full c nil)))
+      (doseq [q [{:update :t :set {c :?x}} {:insert-into :t :columns [c] :values [[:?x]]}]]
+        (is (not (valid? (:x (:args (h/analyze reg q))) nil)) (pr-str q)))
+      (is (= [:not-null-violation] (map :kind (:problems (h/analyze reg {:update :t :set {c nil}})))))
+      (is (not (valid? :pg.public.t/insert (assoc full c nil))))
+      (is (not (valid? :pg.public.t/update {c nil}))))
+    (is (valid? :pg.public.t/insert full))
+    (is (every? #(valid? :pg.public.t/update %) (mg/sample :pg.public.t/update {:registry reg :size 20 :seed 1})) "no NULL is generated for a write")))
+
+(deftest a-problem-in-a-functions-distinct-is-where-it-is-written
+  (let [bad {:select [:nosuch] :from [:users]}]
+    (doseq [x [{:distinct bad} {:distinct bad :order-by [:id]} {:distinct :id :order-by [:id bad]}]
+            :let [q {:select [[[:array_agg x]]] :from [:users]}
+                  [p] (:problems (h/analyze registry q opts))]]
+      (is (= :nosuch (:column p)))
+      (is (= bad (get-in q (:in p)))))))
+
+(deftest a-column-definition-lists-types-are-no-arguments
+  (is (= [] (:problems (h/analyze registry {:select [:r.a] :from [[[:jsonb_to_recordset :?x] [:r {:with-columns [[:a [:numeric 10 2]] [:b [:varchar 10]]]}]]]} opts)))))
+
 (deftest distinct-on-reads-an-output-column-as-order-by-does
   (is (= [] (check {:select-distinct-on [[:s] [:score :s]] :from [:users] :order-by [:s]}))))
 
