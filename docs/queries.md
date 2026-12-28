@@ -387,8 +387,9 @@ sent with a type the call resolves with, and not nil: PostgreSQL refuses an unty
 unique`). That is a function's `"any"` argument (`concat`, `format`, `jsonb_build_object`,
 `json_build_array`, `num_nulls`), a polymorphic one nothing else binds (`cardinality(?)`,
 `array_to_string(?, ',')`), and one whose candidates share no one type for an untyped value
-(`unnest(?)`: `anyarray`, `anymultirange`, `tsvector`; `date_trunc('day', ?)`). Its schema
-carries `:pgmalli/type-from-value`, the function's name, for a sender of its own (one sending an
+(`unnest(?)`: `anyarray`, `anymultirange`, `tsvector`; `date_trunc('day', ?)`), and that of a
+call of a type's name no one function takes it for (`[:uuid :?x]`: write `[:cast :?x :uuid]`). Its
+schema carries `:pgmalli/type-from-value`, the function's name, for a sender of its own (one sending an
 array as untyped text, `'{1,2}'`) to tell. Where its other uses take only values sent untyped
 (an enum column's keyword label), it is an `:undetermined-type` problem: cast it in the query
 (`[:cast :?m :mood]`, `[:cast :?ids [:raw "bigint[]"]]`).
@@ -801,21 +802,20 @@ PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:i
   several schemas): a call resolves as under that one. A cast the application defines
   (`CREATE CAST`), and an extension's type's category, are not read: a call whose argument is of
   an extension's type is untyped unless an overload takes the type exactly.
-
-- What a `jsonb` document holds that `pgmalli.jdbc/sent` refuses to write (two keys of one text, a
-  nil key, a `NaN`, a `\u0000`, a `PGobject`), which it says before anything is sent.
+- What a `jsonb` document holds that `pgmalli.jdbc/sent` [refuses to
+  write](reading-rows.md#the-one-reading-and-sending), before anything is sent.
 - What PostgreSQL refuses of a value for its range or its own type, saying so: a number past `double
   precision`'s, or past `real`'s beside a `real` in `coalesce` or CASE, a date or time past its last, an
   offset past ±15:59:59, a `PGobject` of another type than the column's, and a value of a type no
-  table is made of (`refcursor`, `aclitem`).
-- A call of a type's name its grammar keeps (`[:int :x]`), a syntax error whatever the value, typed as
-  the cast it was meant as: write `[:cast :x :int]`.
-- The length of a `varchar(n)`, `char(n)` or `bit(n)`, and an element of an array of a type pgmalli does
-  not type (`ltree[]`), which the type's input checks: give the column a
-  [shape](../README.md#column-shapes) where your application does.
+  table is made of (`refcursor`, `aclitem`). A date or time before its first pgjdbc sends as
+  `-infinity`, which is stored, with no error.
+- A call of a type's name its grammar keeps (`[:int :x]`), a syntax error whatever the value:
+  write `[:cast :x :int]`.
+- An element of an array of a type pgmalli does not type (`ltree[]`), which the type's input may
+  refuse: give the column a [shape](../README.md#column-shapes).
 - A literal written into the SQL or sent untyped, beyond an enum's labels ([stricter than
-  PostgreSQL](#stricter-than-postgresql)); an empty `[:in :id []]` (an argument in `:in` is typed
-  non-empty).
+  PostgreSQL](#stricter-than-postgresql)): a `String` beside a `regclass` column under
+  `:inline`; an empty `[:in :id []]` (an argument in `:in` is typed non-empty).
 - A value where no column's type reaches, an argument there being `[:any {:pgmalli/untyped
   :position}]`: an item of `INSERT ... SELECT`'s select list, an element of `[:array ...]`, and
   coalesce or CASE of values alone (`[:coalesce "a" 1]`).

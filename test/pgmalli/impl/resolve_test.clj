@@ -28,8 +28,8 @@
   (is (= "text" (call :functions "upper" ["text"] ["pg_catalog" "app"])) "pg_catalog's upper(text) is an exact match")
   (is (nil? (call :functions "upper" ["character varying"] ["pg_catalog" "app"]))
       "a cast pgmalli does not read may take a varchar to pair")
-  (is (contains? (r/argument-types :functions [:free] 0 (r/overloads :functions "upper" (in own) ["pg_catalog" "app"])) "pair")
-      "a type the catalog lacks among them, which types no argument"))
+  (is (= #{"text" "anyrange" "anymultirange" "pair"} (r/argument-types :functions [:free] 0 (r/overloads :functions "upper" (in own) ["pg_catalog" "app"])))
+      "a type the catalog lacks is told among them, and a range where one is taken beside a type"))
 
 (deftest a-schemas-functions-tell-a-set-and-an-aggregate
   (is (r/set-returning? (r/overloads :functions "fresh" (in own) ["pg_catalog" "app"])))

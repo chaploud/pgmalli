@@ -64,7 +64,6 @@
                             ;; a numeric(p, s)'s, which values generate within
                             :pg/precision (:precision ps)
                             :pg/scale (:scale ps)
-                            ;; NOT NULL NOT VALID: read, the column may be NULL; written, not
                             :pg/not-null-not-valid (when (some (comp #{:not-null} :fact) facts) true)
                             :pg/default (cond (some? default) default default-sql {:sql default-sql})
                             :default (when (some? default) (default-value base default))

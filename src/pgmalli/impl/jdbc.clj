@@ -346,7 +346,7 @@
   [:pg/is {:pg/pred :none :error/message (str "should be no value: " why)}])
 
 (def real-held
-  "A number within a real's range, which PostgreSQL refuses one past."
+  "A number within a real's range: PostgreSQL refuses one past it."
   [:pg/is {:pg/pred :real-number :error/message "should be within a real's range"}])
 
 (declare array-type*)

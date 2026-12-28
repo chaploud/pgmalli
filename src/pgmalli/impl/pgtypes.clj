@@ -47,7 +47,7 @@
    overflows to infinity, but from one, nor underflows to zero, where PostgreSQL rejects the value."
   [n]
   (let [d (double n) f (unchecked-float d)]
-    (not (or (and (Float/isInfinite f) (not (and (float? n) (Double/isInfinite d)))) (and (zero? f) (not (zero? d)))))))
+    (not (or (and (Float/isInfinite f) (not (and (float? n) (Double/isInfinite d)))) (and (zero? f) (not (zero? n)))))))
 
 (def double-schema
   ":double, a real (:pg/type) within single precision's range: PostgreSQL rejects a value that

@@ -21,7 +21,7 @@ schema checks them.
 
 A CHECK is no part of a schema: the database checks it, so a row a CHECK refuses validates.
 The same holds for a domain's CHECK, a partition's bounds and the length or scale of a type
-(`varchar(n)`, `numeric(p, s)`).
+(`varchar(n)`, an array's elements' too, `numeric(p, s)`).
 
 An **insert schema** is a closed map. Identity ALWAYS and generated columns are left out.
 Identity BY DEFAULT, defaulted and nullable columns are optional.

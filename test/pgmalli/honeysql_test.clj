@@ -3491,10 +3491,13 @@
   (let [s (h/values-schema registry :users (assoc opts :format {:inline true}))]
     (is (every? #(m/validate s % {:registry registry}) (mg/sample s {:registry registry :size 30 :seed 1})))))
 
+(defn- registry-18 [& columns]
+  (pgmalli/registry {:schemas ["public"] :database-version "PostgreSQL 18" :registry {:pg.public/t (into [:map {:pg/table "public.t"}] columns)}}))
+
 (deftest a-map-or-a-vector-of-values-written-to-a-column-is-a-problem
   (let [reg (pgmalli/registry {:registry {:pg.public/t [:map {:pg/table "public.t"} [:tags [:maybe [:vector {:pg/type "text[]"} :string]]]
                                                          [:doc [:maybe [:any {:pg/type "jsonb"}]]] [:p [:maybe [:any {:pg/type "pair"}]]] [:n [:maybe [:int {:pg/type "integer"}]]]
-                                                         [:s [:maybe [:string {:pg/type "text"}]]] [:ci [:maybe [:string {:pg/type "citext"}]]]]}})
+                                                        ]}})
         problems #(:problems (h/analyze reg %))]
     (is (= [{:kind :unlifted-value :table "public.t" :column :tags :clause :set :value ["a" "b"] :type "text[]"}]
            (problems {:update :t :set {:tags ["a" "b"]}})))
@@ -3502,12 +3505,31 @@
            (h/humanize (problems {:insert-into :t :values [{:doc {:a 1}}]}))))
     (is (= [] (problems {:update :t :set {:n [1] :p [1 2] :doc [:lift {:a 1}]}}))
         "(?) is one value; a row type's column may take a row")
-    (is (= [[:s "text"] [:ci "citext"]] (map (juxt :column :type) (problems {:update :t :set {:s ["a" "b"] :ci ["a" "b"]}}))) "a string column too, which would store the row's text, (a,b)")
+    (doseq [t (filter accept/string-type? (keys types/types))]
+      (is (= [[:unlifted-value t]] (map (juxt :kind :type) (:problems (h/analyze (registry-18 [:s [:maybe [:string {:pg/type t}]]]) {:update :t :set {:s ["a" "b"]}}))))
+          "a string column too, which would store the row's text, (a,b)"))
     (is (= [] (problems {:insert-into :t :values [{:n {:values [[1]]}}]})) "VALUES is a subquery")))
 
+(deftest an-argument-takes-what-its-place-does
+  (let [reg (registry-18 [:ia [:maybe [:vector {:pg/type "integer[]"} :pg/integer]]] [:ra [:maybe [:vector {:pg/type "real[]"} [:double {:pg/type "real"}]]]]
+                         [:r [:maybe [:double {:pg/type "real"}]]])
+        call (fn [f] {:select [[[f :?x] :v]]})
+        inf Float/POSITIVE_INFINITY]
+    (doseq [[q o vs] [[{:select [:d.ia] :from [[[:jsonb_populate_record [:cast nil :t] :?x] :d]]} {} {{:ia [1 2]} true {:ia [[1 2] [3 4]]} true {:ia [[1] [2 3]]} false}]
+                      [{:update :t :set {:ra :?x}} {} {[1.5M] true [0.1] true [inf] true [1E300M] false [1E300] false [1E-400M] false}]
+                      [{:select [:r] :from [:t] :where [:= :r [:any :?x]]} {} {[inf] true}]
+                      [(call :lower) {} {"A" true :A true nil true 1 false 1.5M false}]
+                      [(call :uuid) {} {nil false}] [(call :bool) {} {nil false}] [(call :inet) {} {nil false}]
+                      [(call :date) {} {nil true}] [(call :citext) {} {nil true :a true}]
+                      [(call :uuid) {:format {:inline true}} {nil true}]]
+            :let [t (:x (:args (h/analyze reg q o)))]
+            [v taken?] vs]
+      (is (= taken? (m/validate t v {:registry reg})) (pr-str q o v)))))
+
 (deftest an-insert-of-a-values-query-is-read-as-one-of-values
-  (doseq [target [[:users [:id :score]]]
-          rows [[[1 :?x] [2 :?x]] [["a" 2]] [[nil 1]] [[1]]]
+  (doseq [[target rows] [[[:users [:id :score]] [[1 :?x] [2 :?x]]] [[:users [:id :score]] [["a" 2]]]
+                         [[:users [:id :score]] [[nil 1]]] [[:users [:id :score]] [[1]]]
+                         [:users [{:id 1 :score :?x}]] [:users [{:id nil}]] [[:users :u] [{:id nil}]]]
           :let [q {:insert-into [target {:values rows}] :returning [:id]}
                 beside (h/analyze registry {:insert-into target :values rows :returning [:id]} opts)
                 a (h/analyze registry q opts)]]
@@ -3517,20 +3539,20 @@
   (is (= [:insert-into 1 :values 0 0] (syntax/written-path {:insert-into [:t {:values [[:a]]}]} [:values 0 0]))
       "where it is in the query as written"))
 
-(deftest a-not-null-not-valid-column-reads-null-and-takes-none
-  (let [nv (fn [t p] [:maybe [t (assoc p :pg/not-null-not-valid true)]])
-        reg (pgmalli/registry {:registry {:pg.public/t [:map {:pg/table "public.t"} [:n (nv :pg/integer {:pg/type "integer"})] [:g (nv :any {:pg/type "public.geometry"})] [:l (nv :any {:pg/type "ltree"})]]} :enums []})
-        valid? (fn [s v] (m/validate s v {:registry reg}))
-        full {:n 1 :g "g" :l "a"}]
-    (doseq [c [:n :g :l]]
-      (is (valid? (pgmalli/as-read reg :pg.public/t) (assoc full c nil)))
-      (doseq [q [{:update :t :set {c :?x}} {:insert-into :t :columns [c] :values [[:?x]]}]]
-        (is (not (valid? (:x (:args (h/analyze reg q))) nil)) (pr-str q)))
-      (is (= [:not-null-violation] (map :kind (:problems (h/analyze reg {:update :t :set {c nil}})))))
-      (is (not (valid? :pg.public.t/insert (assoc full c nil))))
-      (is (not (valid? :pg.public.t/update {c nil}))))
-    (is (valid? :pg.public.t/insert full))
-    (is (every? #(valid? :pg.public.t/update %) (mg/sample :pg.public.t/update {:registry reg :size 20 :seed 1})) "no NULL is generated for a write")))
+(deftest a-not-null-not-valid-column-of-any-type-reads-null-and-takes-none
+  (doseq [t (cons "public.geometry" (keys types/types))
+          :let [[k & more] (let [s (if (types/types t) (types/type-schema t) :any)] (if (vector? s) s [s]))
+                [ps more] (if (map? (first more)) [(first more) (rest more)] [{} more])
+                reg (registry-18 [:id [:int {:pg/type "integer"}]] [:a [:maybe (into [k (assoc ps :pg/type t :pg/not-null-not-valid true)] more)]])
+                valid? (fn [s v] (m/validate s v {:registry reg}))]]
+    (doseq [q [{:update :t :set {:a :?x}} {:insert-into :t :columns [:a] :values [[:?x]]}]]
+      (is (not (valid? (:x (:args (h/analyze reg q))) nil)) t))
+    (is (= [:not-null-violation] (map :kind (:problems (h/analyze reg {:update :t :set {:a nil}})))) t)
+    (is (= [:missing-required-column] (map :kind (:problems (h/analyze reg {:insert-into :t :values [{:id 1}]})))) t)
+    (is (not (valid? :pg.public.t/insert {:id 1 :a nil})) t)
+    (is (not (valid? :pg.public.t/update {:a nil})) t)
+    (is (every? #(valid? :pg.public.t/update %) (mg/sample :pg.public.t/update {:registry reg :size 5 :seed 1})) (str t ": no NULL is generated for a write"))
+    (is (valid? (pgmalli/as-read reg :pg.public/t) {:id 1 :a nil}) t)))
 
 (deftest a-problem-in-a-functions-distinct-is-where-it-is-written
   (let [bad {:select [:nosuch] :from [:users]}]
