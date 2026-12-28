@@ -266,9 +266,8 @@
         base (if (and (qualified-keyword? v) (not (#{"time" "pg"} (namespace v)))) [:ref v] v)
         s (shape/merge-props base props)]
     (cond nullable? [:maybe s]
-          (= :any s) :some
-          (and (vector? s) (= :any (first s))) (assoc s 0 :some)
-          :else s)))
+          (shape/maybe? s) s
+          :else (shape/not-null s))))
 
 (defn- checked-shapes!
   "shapes when each key names a column of rows (:schema.table/column) with a malli schema. An

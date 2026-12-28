@@ -264,13 +264,13 @@
       (distinct
        (for [[col v how clause] (syntax/writes stmt #(when (defaults %) [:default]))
              :when (syntax/column-keyword? col)
-             :let [{:keys [table] s :schema} (query/resolve-column registry target col)
+             :let [{:keys [table nullable?] s :schema} (query/assigned-column registry {:assign col :target target :event how})
                    cp (some-> s shape/column-props)
                    p (cond (or (nil? s) (syntax/default-value? v format)) nil
                            (and (shape/written-by-database? cp)
                                 (not (and overriding? (= :insert how) (= :always (:pg/identity cp)))))
                            {:kind :read-only-column :table table :column col}
-                           (and (syntax/null-value? v format) (not (shape/maybe? (shape/as-written s))) (not (shape/filled-by-trigger? (query/table-props registry table) how)))
+                           (and (syntax/null-value? v format) (not nullable?))
                            {:kind :not-null-violation :table table :column col :clause clause}
                            ;; HoneySQL writes a map as a subquery and a vector of values as a row, (?, ?), which
                            ;; a column of a type accept answers for takes not (one of a row type may take the row),

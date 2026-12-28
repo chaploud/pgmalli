@@ -1317,7 +1317,7 @@
       (cond (nest? node) (recur (:nest node) more (conj out :nest))
             (empty? more) out
             (and (= :values i) (map? node) (:insert-into node) (not (contains? node :values)))
-            (recur (last (:insert-into node)) more (conj out :insert-into (dec (count (:insert-into node)))))
+            (recur (second (:insert-into node)) more (conj out :insert-into 1))
             (and (position-in? node) ({1 1 3 2} i)) (let [j ({1 1 3 2} i)] (recur (get-in node [1 j]) (rest more) (conj out 1 j)))
             ;; [:distinct x], or [:order-by [:distinct x] item ...]
             (and (distinct? node) (int? i))

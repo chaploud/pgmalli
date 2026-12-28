@@ -114,23 +114,6 @@
   [s]
   (and (vector? s) (= :maybe (first s))))
 
-(declare column-props non-null)
-
-(defn not-null
-  "Column schema s without NULL: a column of any type still has to be something, as :any takes
-   nil and :some does not."
-  [s]
-  (let [s (non-null s)]
-    (cond (= :any s) :some
-          (and (vector? s) (= :any (first s))) (assoc s 0 :some)
-          :else s)))
-
-(defn as-written
-  "Column schema s as a write holds it: without NULL where a NOT NULL NOT VALID constraint leaves it
-   to the rows from before it."
-  [s]
-  (if (:pg/not-null-not-valid (column-props s)) (not-null s) s))
-
 (defn column-props
   "Properties of a column schema, looking through [:maybe ...]."
   [s]
@@ -338,6 +321,21 @@
   "A column schema without its [:maybe ...]: what a value must be when it is not NULL."
   [schema]
   (if (maybe? schema) (last schema) schema))
+
+(defn not-null
+  "Column schema s without NULL: a column of any type still has to be something, as :any takes
+   nil and :some does not."
+  [s]
+  (let [s (non-null s)]
+    (cond (= :any s) :some
+          (and (vector? s) (= :any (first s))) (assoc s 0 :some)
+          :else s)))
+
+(defn as-written
+  "Column schema s as a write holds it: without NULL where a NOT NULL NOT VALID constraint leaves it
+   to the rows from before it."
+  [s]
+  (if (:pg/not-null-not-valid (column-props s)) (not-null s) s))
 
 (defn merge-props
   "Schema data with properties merged in (plainly; render's with-props narrows bounds)."

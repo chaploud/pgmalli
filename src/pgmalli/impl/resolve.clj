@@ -296,16 +296,17 @@
   "The types a parameter at position i of a call with arguments of types ins (as call takes
    them, :free there) among overloads os may be resolved to: the one each candidate it may
    resolve to takes there (an enum type [:enum name]), as a value of a type of its own picks one;
-   \"anyrange\" or \"anymultirange\" one left open beside a type (lower's text and anyrange); nil
-   where one is polymorphic otherwise, \"any\" or not told."
-  [ins i os]
+   \"anyrange\" or \"anymultirange\" one a function (kind) leaves open beside a type (lower's text
+   and anyrange; an operator's is told by its value); nil where one is polymorphic otherwise,
+   \"any\" or not told."
+  [kind ins i os]
   (when (and (seq os) (every? some? ins))
     (in-every-version
      os
      (fn [os]
        (let [cs (candidates os (count ins))
              ts (distinct (for [c (contenders cs ins)]
-                            (when-not (:ambiguous c) (let [d (nth (:decls c) i)] (or (bound d (bind (:decls c) ins)) (when (any-range? d) d))))))]
+                            (when-not (:ambiguous c) (let [d (nth (:decls c) i)] (or (bound d (bind (:decls c) ins)) (when (and (= :functions kind) (any-range? d)) d))))))]
          (when (and (not-every? any-range? ts)
                     (every? #(or (vector? %) (any-range? %) (and (string? %) (not (polymorphic %)) (not= "\"any\"" %))) ts))
            (set ts)))))))

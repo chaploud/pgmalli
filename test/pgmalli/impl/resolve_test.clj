@@ -22,13 +22,13 @@
 (deftest a-schemas-overload-of-other-argument-types-competes-with-pg-catalogs
   (is (= "double precision" (call :functions "round" ["integer"] ["pg_catalog"])))
   (is (= "text" (call :functions "round" ["integer"] ["pg_catalog" "app"])) "an exact match")
-  (is (= #{"integer"} (r/argument-types [:free] 0 (r/overloads :functions "round" (in own) ["app"])))))
+  (is (= #{"integer"} (r/argument-types :functions [:free] 0 (r/overloads :functions "round" (in own) ["app"])))))
 
 (deftest an-overload-of-a-type-the-catalog-lacks-leaves-the-call-untyped-unless-it-matches-exactly
   (is (= "text" (call :functions "upper" ["text"] ["pg_catalog" "app"])) "pg_catalog's upper(text) is an exact match")
   (is (nil? (call :functions "upper" ["character varying"] ["pg_catalog" "app"]))
       "a cast pgmalli does not read may take a varchar to pair")
-  (is (contains? (r/argument-types [:free] 0 (r/overloads :functions "upper" (in own) ["pg_catalog" "app"])) "pair")
+  (is (contains? (r/argument-types :functions [:free] 0 (r/overloads :functions "upper" (in own) ["pg_catalog" "app"])) "pair")
       "a type the catalog lacks among them, which types no argument"))
 
 (deftest a-schemas-functions-tell-a-set-and-an-aggregate
@@ -38,9 +38,9 @@
   (is (not (r/aggregate? (r/overloads :functions "max" (in {"app" {:functions {"max" [{:args ["integer" "integer"] :result "integer"}]}}}) ["pg_catalog" "app"])))))
 
 (deftest a-parameter-may-go-as-each-type-a-candidate-takes-there
-  (is (= #{"integer" "bigint" "numeric"} (r/argument-types ["integer" :free] 1 (r/overloads :functions "generate_series"))))
+  (is (= #{"integer" "bigint" "numeric"} (r/argument-types :functions ["integer" :free] 1 (r/overloads :functions "generate_series"))))
   (is (= #{"timestamp with time zone" "timestamp without time zone" "time with time zone"}
-         (r/argument-types ["text" :free] 1 (r/overloads :functions "timezone")))))
+         (r/argument-types :functions ["text" :free] 1 (r/overloads :functions "timezone")))))
 
 (deftest an-unknown-argument-beside-known-ones-of-one-type-is-taken-as-of-that-type
   ;; as PostgreSQL types '12:00'::time + '01:00', '10.0.0.0/8'::cidr - '10.0.0.1' and
@@ -56,10 +56,10 @@
 
 (deftest an-overload-of-a-type-the-catalog-lacks-that-matches-fewer-known-arguments-exactly-loses-at-step-4c
   (let [os (r/overloads :functions "regexp_replace" (in own) ["pg_catalog" "app"])]
-    (is (= #{"text"} (r/argument-types [:free "text" "text"] 0 os)) "citext's matches the last argument alone, text's both")
+    (is (= #{"text"} (r/argument-types :functions [:free "text" "text"] 0 os)) "citext's matches the last argument alone, text's both")
     (is (= "text" (call :functions "regexp_replace" [:unknown "text" "text"] ["pg_catalog" "app"])))
     (is (not (r/untyped-refused? :functions [:free "text" "text"] 0 os)))
-    (is (nil? (r/argument-types [:free "character varying" "text"] 0 os)) "matching as many (the last alone), it may be the one")))
+    (is (nil? (r/argument-types :functions [:free "character varying" "text"] 0 os)) "matching as many (the last alone), it may be the one")))
 
 (deftest an-untyped-value-is-refused-where-the-call-leaves-its-type-open-or-finds-no-one-candidate
   (let [os #(r/overloads :functions % (in own) ["pg_catalog"])]
