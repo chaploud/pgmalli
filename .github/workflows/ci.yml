@@ -25,11 +25,11 @@ jobs:
             ~/.gitlibs
           key: checks-${{ runner.os }}-${{ hashFiles('deps.edn', 'bb.edn') }}
           restore-keys: checks-${{ runner.os }}-
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "25"
-      - uses: DeLaGuardo/setup-clojure@6d46099eae24853c33c0482f2bb54edf4f1a4c74 # 13.7.0
+      - uses: DeLaGuardo/setup-clojure@904f30e4c15ed93873427f018aac3de830a2f04a # 13.8.0
         with:
           cli: 1.12.5.1664
           bb: 1.13.219
@@ -39,7 +39,8 @@ jobs:
       - run: clojure -T:build jar
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # ends a run that hangs: twice the 15 minutes the slowest job (suite main) has taken
+    timeout-minutes: &hang-limit 30
     strategy:
       fail-fast: false
       matrix:
@@ -55,13 +56,13 @@ jobs:
         # by digest, which Renovate updates: a new image runs in a pull request of its own
         include:
           - pg: "16"
-            image: &floor-image postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+            image: &floor-image postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
           - pg: "17"
-            image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+            image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
           - pg: "18"
-            image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+            image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
           - pg: "19"
-            image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+            image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     env:
       PGMALLI_PG_IMAGE: ${{ matrix.image }}
       SUITE: ${{ matrix.suite }}
@@ -77,11 +78,11 @@ jobs:
             ~/.gitlibs
           key: deps-${{ runner.os }}-${{ hashFiles('deps.edn', 'bb.edn') }}
           restore-keys: deps-${{ runner.os }}-
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "25"
-      - uses: DeLaGuardo/setup-clojure@6d46099eae24853c33c0482f2bb54edf4f1a4c74 # 13.7.0
+      - uses: DeLaGuardo/setup-clojure@904f30e4c15ed93873427f018aac3de830a2f04a # 13.8.0
         with:
           cli: 1.12.5.1664
           bb: 1.13.219
@@ -101,7 +102,7 @@ jobs:
   floor:
     # the oldest versions README supports (bb.edn's test:floor)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: *hang-limit
     strategy:
       fail-fast: false
       matrix:
@@ -120,11 +121,11 @@ jobs:
             ~/.gitlibs
           key: floor-${{ runner.os }}-${{ hashFiles('deps.edn', 'bb.edn') }}
           restore-keys: floor-${{ runner.os }}-
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "25"
-      - uses: DeLaGuardo/setup-clojure@6d46099eae24853c33c0482f2bb54edf4f1a4c74 # 13.7.0
+      - uses: DeLaGuardo/setup-clojure@904f30e4c15ed93873427f018aac3de830a2f04a # 13.8.0
         with:
           cli: 1.12.5.1664
           bb: 1.13.219
