@@ -361,7 +361,7 @@
                         :let [cs (map (comp first by-type) args)]
                         :when (every? some? cs)
                         i (range (count cs))
-                        :let [ts (resolve/argument-types (assoc (vec args) i :free) i (resolve/overloads kind n))]
+                        :let [ts (resolve/argument-types kind (assoc (vec args) i :free) i (resolve/overloads kind n))]
                         :when (seq ts)]
                     ;; refused by design: a value no candidate holds as its own; of an operator, one
                     ;; its type there or the other operand's does not (an argument compared with a

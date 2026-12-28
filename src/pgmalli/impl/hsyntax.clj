@@ -970,8 +970,13 @@
                                   ;; DISTINCT ON's expressions, then the select list's items
                                   (let [[es items] (distinct-on-parts x)]
                                     (reduce #(walk %1 %2 neg? false true expression?) (reduce #(walk %1 %2 neg? false false expression?) acc es) items))
-                                  ;; a window's :frame ([:rows :between :unbounded-preceding :current-row]) is its own clause
-                                  (reduce (fn [acc e] (if (and (map? x) (= :frame (key e))) (reduce conj! acc (clause-nodes :frame (val e) c expression? nil true)) (walk acc e neg? false top? expression?)))
+                                  (reduce (fn [acc e]
+                                            (case (when (map? x) (key e))
+                                              ;; a window's :frame ([:rows :between :unbounded-preceding :current-row]) is its own clause
+                                              :frame (reduce conj! acc (clause-nodes :frame (val e) c expression? nil true))
+                                              ;; names and types ([:a [:numeric 10 2]]), no expression
+                                              :with-columns acc
+                                              (walk acc e neg? false top? expression?)))
                                           acc
                                           ;; [expr alias], an item of a select list: the alias (:%count.c too) is no expression
                                           (if (and item? (select-list-clauses k) (vector? x) (= 2 (count x)) (alias? (second x)))
@@ -1245,10 +1250,23 @@
   (and (vector? x) (= 2 (count x)) (keyword? (first x)) (= "position" (last-part (name (first x))))
        (vector? (second x)) (= 3 (count (second x))) (= :in (first (second x)))))
 
+(defn- with-rows
+  "INSERT m of a target of a VALUES query ([target {:values rows}]) as HoneySQL writes the same SQL
+   of :values beside the target; another map as it is."
+  [m]
+  (let [i (:insert-into m)
+        q (when (and (vector? i) (= 2 (count i))) (peek i))]
+    (if (and (map? q) (= [:values] (keys q)) (vector? (:values q)) (not (map? (first i)))
+             (not (contains? m :values)) (not (contains? m :columns))
+             ;; maps list their own columns, a second list after the target's
+             (or (every? vector? (:values q)) (and (every? map? (:values q)) (nil? (:columns (insert-parts m))))))
+      (assoc m :insert-into (first i) :values (:values q))
+      m)))
+
 (defn- as-vectors
   "x with each seq a vector, as HoneySQL reads a sequential (what map builds); and {:table t},
    TABLE t, as the SELECT * FROM t it is (docs 7.2.1); {:nest q}, (q), as q; [:position [:in a b]]
-   as [:position a :!in b]; a function's argument
+   as [:position a :!in b]; an INSERT of a VALUES query as one of :values; a function's argument
    {:distinct x :order-by [...]} as [:order-by [:distinct x] ...]; an :at-time-zone zone named by
    a keyword as the string it is: the SQL HoneySQL writes of each.
    The rows of :values, :set and :do-update-set are maps of columns, not statements. [:lift s] of a
@@ -1265,7 +1283,7 @@
                      (cond (and (contains? m :table) (not (statement? m)) (not (contains? m :from)))
                            (-> m (dissoc :table) (assoc :select [:*] :from [(:table m)]))
                            (and (= [:nest] (keys m)) (map? (:nest m))) (:nest m)
-                           :else m))
+                           :else (with-rows m)))
           ;; HoneySQL writes a zone it names (:UTC, :?z) as a string literal
           (and (vector? x) (= :at-time-zone (first x)) (= 3 (count x)) (ident? (nth x 2)))
           (as-vectors (assoc x 2 [:inline (name (nth x 2))]))
@@ -1290,13 +1308,23 @@
 
 (defn written-path
   "path, a path in what query! reads of body, as a path in body as written: through each
-   {:nest q} as-vectors reads as q, and each [:position [:in a b]] it reads as [:position a :!in b]."
+   {:nest q} as-vectors reads as q, each [:position [:in a b]] it reads as [:position a :!in b], a
+   function's {:distinct x :order-by [...]}, and the :values of an INSERT of a VALUES query."
   [body path]
-  (let [nest? #(and (map? %) (= [:nest] (keys %)))]
+  (let [nest? #(and (map? %) (= [:nest] (keys %)))
+        distinct? #(and (map? %) (contains? % :distinct) (every? #{:distinct :order-by} (keys %)))]
     (loop [node body [i :as more] path out []]
       (cond (nest? node) (recur (:nest node) more (conj out :nest))
             (empty? more) out
+            (and (= :values i) (map? node) (:insert-into node) (not (contains? node :values)))
+            (recur (second (:insert-into node)) more (conj out :insert-into 1))
             (and (position-in? node) ({1 1 3 2} i)) (let [j ({1 1 3 2} i)] (recur (get-in node [1 j]) (rest more) (conj out 1 j)))
+            ;; [:distinct x], or [:order-by [:distinct x] item ...]
+            (and (distinct? node) (int? i))
+            (let [ob (:order-by node)]
+              (cond (= 1 i) (recur (:distinct node) (drop (if ob 2 1) more) (conj out :distinct))
+                    (sequential? ob) (recur (nth ob (- i 2) nil) (rest more) (conj out :order-by (- i 2)))
+                    :else (recur ob (rest more) (conj out :order-by))))
             :else (recur (if (and (map? node) (int? i)) (nth (seq node) i nil) (get node i)) (rest more) (conj out i))))))
 
 (defn query!

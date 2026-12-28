@@ -2,7 +2,6 @@
   "The problems analyze reports of a query (README.md's table of :kind)."
   (:require [clojure.string :as str]
             [honey.sql :as sql]
-            [pgmalli.impl.accept :as accept]
             [pgmalli.impl.error :as error]
             [pgmalli.impl.hsyntax :as syntax]
             [pgmalli.impl.jdbc :as jdbc]
@@ -265,21 +264,21 @@
       (distinct
        (for [[col v how clause] (syntax/writes stmt #(when (defaults %) [:default]))
              :when (syntax/column-keyword? col)
-             :let [{:keys [table] s :schema} (query/resolve-column registry target col)
+             :let [{:keys [table nullable?] s :schema} (query/assigned-column registry {:assign col :target target :event how})
                    cp (some-> s shape/column-props)
                    p (cond (or (nil? s) (syntax/default-value? v format)) nil
                            (and (shape/written-by-database? cp)
                                 (not (and overriding? (= :insert how) (= :always (:pg/identity cp)))))
                            {:kind :read-only-column :table table :column col}
-                           (and (syntax/null-value? v format) (not (shape/maybe? s)) (not (shape/filled-by-trigger? (query/table-props registry table) how)))
+                           (and (syntax/null-value? v format) (not nullable?))
                            {:kind :not-null-violation :table table :column col :clause clause}
                            ;; HoneySQL writes a map as a subquery and a vector of values as a row, (?, ?), which
-                           ;; a column of a type accept answers for takes not (one of a row type may take the row,
-                           ;; one of a string type the row's text)
+                           ;; a column of a type accept answers for takes not (one of a row type may take the row),
+                           ;; one of a string type but as the row's text (docs/queries.md#stricter-row)
                            (and (or (and (map? v) (not (syntax/statement? v)) (not (contains? v :values)))
                                     ;; [], which HoneySQL writes ()
                                     (= [] v)
-                                    (and (vector? v) (next v) (not (keyword? (first v))) (not (accept/string-type? (query/slot-type registry s)))))
+                                    (and (vector? v) (next v) (not (keyword? (first v)))))
                                 (query/slot-type registry s))
                            {:kind :unlifted-value :table table :column col :clause clause :value v :type (query/cast-type-name s opts)})]
              :when p]

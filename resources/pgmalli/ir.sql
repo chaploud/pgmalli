@@ -90,6 +90,8 @@ cons AS (
                                      JOIN pg_catalog.pg_operator o ON o.oid = e.opoid)) END,
            'nulls_not_distinct', CASE WHEN k.contype = 'u' THEN (SELECT i.indnullsnotdistinct FROM pg_catalog.pg_index i WHERE i.indexrelid = k.conindid) END,
            'references', CASE WHEN k.contype = 'f' THEN pg_catalog.json_build_object(
+                           -- PERIOD (PostgreSQL 18): conperiod is absent before, hence read through jsonb
+                           'period', COALESCE((pg_catalog.to_jsonb(k) ->> 'conperiod'::text)::boolean, false),
                            'match', CASE k.confmatchtype WHEN 'f' THEN 'FULL' WHEN 'p' THEN 'PARTIAL' ELSE 'SIMPLE' END,
                            'schema', (SELECT nspname FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace WHERE r.oid = k.confrelid),
                            'table', (SELECT relname FROM pg_catalog.pg_class WHERE oid = k.confrelid),

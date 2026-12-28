@@ -70,9 +70,7 @@
         {:keys [min max]} (when (and (vector? base) (map? (second base))) (second base))
         [min max] (if (and (accept/integer-type? t) (not (accept/integer-type? p))) [(some-> min (- 0.5)) (some-> max (+ 0.5))] [min max])
         bounds (cond-> {} min (assoc :min min) max (assoc :max max))]
-    (cond (types/single-precision? t) (if (and (= :double (shape/head a)) (types/single-precision? (:pg/type (shape/props a))))
-                         a
-                         [:and a [:pg/is {:pg/pred :real-number :error/message "should be within a real's range"}]])
+    (cond (types/single-precision? t) [:and a jdbc/real-held]
           (empty? bounds) a
           (#{:int :double} (shape/head a)) (if (vector? a) (update a 1 merge bounds) [a bounds])
           :else (into [:and a] (remove nil? [(when min [:>= min]) (when max [:<= max])])))))
@@ -495,13 +493,7 @@
         uses (frequencies (map first casts))
         ;; [:f a] read as a cast to type f: the call it is, which func_get_detail resolves as a function
         ;; where a's type has no cast to f (a typed date to timetz(timestamptz))
-        calls (into {} (for [{:keys [x chain]} nodes :let [c (query/type-call registry chain x opts)] :when c] [c x]))
-        call-type (fn [call]
-                    (let [os (query/reached registry opts (syntax/call-parts call))]
-                      (some->> (for [s (map #(query/named-type-schema registry opts %) (resolve/argument-types [:free] 0 os)) :when s
-                                     a (shape/alternatives (shape/non-null (accepted-type registry s :call opts)))]
-                                 (unlabel a))
-                               seq shape/distinct-kinds)))]
+        calls (into {} (for [{:keys [x chain]} nodes :let [c (query/type-call registry chain x opts)] :when c] [c (syntax/call-parts x)]))]
     ;; a cast of an argument once, a literal's each time it is written
     (for [[x chain k elements?] (let [arg? (fn [[_ _ k e]] (or (syntax/param-key k) e))] (concat (distinct (filter arg? casts)) (remove arg? casts)))
           :let [s (:schema (query/expression-type registry chain x opts))]
@@ -510,15 +502,27 @@
                 t (accepted-type registry s :cast (cond-> opts e (assoc ::cast-element e)))
                 ;; a call of a type's name (bool(?)) converts its argument implicitly first: its own
                 ;; classes ahead of the cast's (an Integer alone casts to boolean)
-                t (if-let [more (some-> (calls x) call-type)]
-                    (shape/either (shape/distinct-kinds (concat more (shape/alternatives (shape/non-null t)))) t)
+                [_ n :as call] (calls x)
+                os (when call (query/reached registry opts call))
+                called (for [s (keep #(query/named-type-schema registry opts %) (resolve/argument-types :functions [:free] 0 os))
+                             a (shape/alternatives (shape/non-null (accepted-type registry s :call opts)))]
+                         (unlabel a))
+                t (if (seq called)
+                    (shape/either (shape/distinct-kinds (concat called (shape/alternatives (shape/non-null t)))) t)
                     t)
                 t (cond-> t
                     ;; compared, PostgreSQL evaluates the cast only where its plan reaches it (a row
                     ;; the other conditions keep, or once ahead of the scan), so its ranges may never be checked
                     (= (get compared x 0) (uses x)) query/loose
-                    (< (get refusing x 0) (uses x)) query/nullable)]]
-      (if (or (syntax/param-key k) elements?)
+                    (< (get refusing x 0) (uses x)) query/nullable)
+                ;; PostgreSQL refuses the argument untyped where it looks for a function f(unknown) and
+                ;; there is none, or several (bool(unknown) is not unique); a string type it converts to
+                ;; by its output, and json(x) is its grammar's own from 17 on
+                by-value? (and call (syntax/param-key k) (not elements?) (not (:inline (:format opts))) (not (and (= "json" n) (some #(<= 17 (parse-long %)) (::query/versions registry)))) (not (accept/string-type? n))
+                               (or (empty? (resolve/candidates os 1)) (resolve/untyped-refused? :functions [:free] 0 os)))]]
+      (cond
+        by-value? [k (typed-only t) {:typed-only n}]
+        (or (syntax/param-key k) elements?)
         [k (if elements?
              (cast-arrays registry s t opts)
              (cond-> t (and (vector? t) (= :cast (first x)))
@@ -530,21 +534,21 @@
                                              (into [:enum (select-keys (shape/column-props es) [:pg/type])] ls)
                                              es)))))]
         ;; a literal cast to an enum type: its labels
+        :else
         [(literal-key k {:type (query/enum-type registry s) :function "CAST" :schema s}) t]))))
 
 (defn- assignment-args
   "An argument assigned to a column; unnest(?), of a typed array (unnest(unknown) is ambiguous),
    or an unnest's column, each element assigned to it."
   [registry ps opts]
-  (for [{:keys [x chain assign event] :as a} (syntax/assignments ps)
-        :let [{c :schema :keys [table nullable?]} (query/assigned-column registry a)
-              ;; a NOT NULL column a BEFORE row trigger may fill: nil goes there for it alone
-              triggers (when (and c nullable? (not (shape/maybe? c))) (shape/before-triggers (query/table-props registry table) event))
+  (for [{:keys [x chain assign] :as a} (syntax/assignments ps)
+        ;; triggers of a NOT NULL column: nil goes there for them alone
+        :let [{c :schema :keys [triggers]} (query/assigned-column registry a)
               t (assigned-type registry a :assign opts)
               t (cond-> t (and triggers (vector? t)) (vary-meta assoc ::before-triggers triggers))
               u (array-arg x #{:unnest})
               [k elements?] (if u [u true] (value-arg registry chain x))
-              s (when (and (not k) (literal x)) (:schema (query/assigned-column registry a)))]
+              s (when (and (not k) (literal x)) c)]
         :when (or k s)]
     (if k
       [k (if elements? (jdbc/array-type t opts :unnest) t)]
@@ -563,8 +567,11 @@
     (cond (types/json? p) (query/driver-schema registry jdbc/column-read-type s opts)
           ;; the array input's text is in braces, after its dimensions where it names them ([1:2]={1,2})
           ;; each element as a value of the element type's column, which its schema names not (a mood[]'s [:ref mood])
-          (types/element p) [:or [:sequential (query/nullable (json-field-type registry (shape/merge-props (last s) {:pg/type (types/element p)}) opts))]
-                             [:re {:error/message "should be an array's text, {1,2}"} "(?s)^\\s*(\\[[^\\]]*\\]\\s*=\\s*)?\\{.*\\}\\s*$"]]
+          (types/element p) (let [e (query/nullable (json-field-type registry (shape/merge-props (last s) {:pg/type (types/element p)}) opts))]
+                            [:or [:sequential e]
+                             ;; a multi-dimensional one's
+                             [:pg/array e]
+                             [:re {:error/message "should be an array's text, {1,2}"} "(?s)^\\s*(\\[[^\\]]*\\]\\s*=\\s*)?\\{.*\\}\\s*$"]])
           :else (let [t (accepted-type registry s :json opts)]
                   (shape/either (remove #{jdbc/pg-object} (shape/alternatives t)) t)))))
 
@@ -643,12 +650,10 @@
                         [a inner]))
               ;; {column nullable?} of the columns of the document the statement writes, a NOT NULL
               ;; column a BEFORE row trigger may fill with the triggers' names
-              written (into {} (for [[{event :event :as a} column] writes
-                                     :let [{written :column t :table :keys [nullable? schema]} (query/assigned-column registry a)]
+              written (into {} (for [[a column] writes
+                                     :let [{written :column t :table :keys [nullable? schema triggers]} (query/assigned-column registry a)]
                                      :when (and (or (nil? table) (= table t)) schema (= column written))]
-                                 [column (if (not nullable?)
-                                           false
-                                           (or (when-not (shape/maybe? schema) (shape/before-triggers (query/table-props registry t) event)) true))]))
+                                 [column (or triggers nullable?)]))
               fields (for [[c cs] columns
                            :let [w (get written c)
                                  t (if cs (json-field-type registry cs opts) :any)]]
@@ -697,6 +702,10 @@
       [o t]
       [(literal-key o {:column (first (filter syntax/column-keyword? typed)) :function (or (syntax/called x) "CASE") :context :compare :schema (:schema r)}) t])))
 
+(def ^:private any-range
+  "The value of an anyrange or anymultirange beside a type: a PGobject of a range type."
+  (shape/merge-props jdbc/pg-object {:error/message "should be a PGobject of a range type (int4range)" :pgmalli/describe "PGobject of a range type"}))
+
 (defn- call-arg-type
   "What a value takes at argument i of a call PostgreSQL may resolve to candidates os, ss the
    schemas of the types they take there: a value of each type, which a :pg/type of one would
@@ -714,7 +723,7 @@
                      ;; beside others, a type pgmalli does not type (pg_lsn for +) takes a PGobject, not any value
                      (shape/either (one-per-kind opts
                                     ((if (:inline (:format opts)) identity classes-joined)
-                                     (for [s ss, x (shape/alternatives (accepted-type registry s held-in opts))]
+                                     (for [s (sort-by #(= any-range %) ss), x (if (= any-range s) [s] (shape/alternatives (accepted-type registry s held-in opts)))]
                                        ;; an array of such a type takes the arrays sent as it
                                        (if (and (= :any (shape/head x)) (not (types/element (:pg/type (shape/column-props s)))))
                                          jdbc/pg-object
@@ -815,11 +824,14 @@
         :when (or (syntax/param-key a) (sent-typed? a opts) (untyped-array? a opts))
         :let [all-ins (if (syntax/param-key a) param-ins literal-ins)
               [ins i] (if (and (syntax/rows-from? n args) (some #{clause} (concat syntax/from-keys syntax/join-keys [:join-by]))) [[(nth all-ins j)] 0] [all-ins j])
-              ss (map #(query/named-type-schema registry opts %) (resolve/argument-types ins i os))
+              ts (cond->> (resolve/argument-types kind ins i os)
+                   ;; sql/format writes a PGobject as no literal
+                   (:inline (:format opts)) (remove resolve/any-range?))
+              ss (map #(if (resolve/any-range? %) any-range (query/named-type-schema registry opts %)) ts)
               ;; another parameter of the call is of a type its value picks: refused whatever type it is
               sibling-ins (reduce (fn [inss j] (if (and (not= j i) (= :free (nth ins j)))
-                                                 (let [ts (resolve/argument-types ins j os)]
-                                                   (if (seq ts) (for [x inss t ts] (assoc x j t)) inss))
+                                                 (let [ts (resolve/argument-types kind ins j os)]
+                                                   (if (and (seq ts) (not-any? resolve/any-range? ts)) (for [x inss t ts] (assoc x j t)) inss))
                                                  inss))
                                   [ins] (range (count ins)))
               refused? (and (or (syntax/param-key a) (untyped-array? a opts)) (not (:inline (:format opts))) (every? #(resolve/untyped-refused? kind % i os) sibling-ins))
@@ -943,6 +955,7 @@
       :or (some-> (seq (keep typed-only (shape/alternatives t))) (shape/either nil))
       :enum (let [ls (remove keyword? (shape/entries t))]
               (when (seq ls) (into (enum-head t) ls)))
+      (:any :some) (jdbc/typed-where any?)
       (when-not (jdbc/untyped-kinds (shape/kind t)) t))))
 
 (defn- with-facts

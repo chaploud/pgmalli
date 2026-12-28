@@ -19,13 +19,6 @@
   [v]
   (if (string? v) (.codePointCount ^String v 0 (count v)) (count v)))
 
-(defn float4?
-  "Whether a double fits a real: single precision neither overflows to infinity nor
-   underflows to zero, where PostgreSQL rejects the value."
-  [d]
-  (let [f (unchecked-float d)]
-    (not (or (and (Float/isInfinite f) (not (Double/isInfinite d))) (and (zero? f) (not (zero? d)))))))
-
 (defn char-value?
   "Whether string s is a value of PostgreSQL's \"char\", one byte: none, one ASCII character, or
    the \\ooo its output writes another byte as (which its input reads back); a longer one, or a
@@ -50,10 +43,11 @@
                              :else bounds)))}))
 
 (defn real-number?
-  "Whether number n (a Long, a BigDecimal ...) converts to a real: finite as a double, and
-   within single precision's range."
+  "Whether number n (a Long, a BigDecimal ...) converts to a real: single precision neither
+   overflows to infinity, but from one, nor underflows to zero, where PostgreSQL rejects the value."
   [n]
-  (let [d (double n)] (and (not (Double/isInfinite d)) (float4? d))))
+  (let [d (double n) f (unchecked-float d)]
+    (not (or (and (Float/isInfinite f) (not (and (float? n) (Double/isInfinite d)))) (and (zero? f) (not (zero? n)))))))
 
 (def double-schema
   ":double, a real (:pg/type) within single precision's range: PostgreSQL rejects a value that
@@ -63,7 +57,7 @@
     :property-pred (fn [props]
                      (let [bounds ((m/-min-max-pred nil) props)]
                        (if (types/single-precision? (shape/type-name props))
-                         (fn [d] (and (float4? d) (or (nil? bounds) (bounds d))))
+                         (fn [d] (and (real-number? d) (or (nil? bounds) (bounds d))))
                          bounds)))}))
 
 (def ^:private bytes-schema
@@ -90,6 +84,7 @@
   (cond
     (set? x) ::ragged
     (not (nested? x)) []
+    (not-any? #(or (set? %) (nested? %)) x) [(count x)]
     :else
     (let [ds (distinct (map dimensions x))]
       (cond (empty? ds) [0]
@@ -101,7 +96,8 @@
    multi-dimensional array) its innermost ones; nil where its dimensions are ragged."
   [v]
   (when-not (= ::ragged (dimensions (if (set? v) (vec v) v)))
-    (into [] (remove nested?) (rest (tree-seq nested? seq (vec v))))))
+    (letfn [(innermost [v] (if (some nested? v) (into [] (mapcat innermost) v) v))]
+      (innermost v))))
 
 (def ^:private array-schema
   "[:pg/array t]: an array argument: a vector or a seq of t's (of vectors, all as long, a

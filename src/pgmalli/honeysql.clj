@@ -333,7 +333,7 @@
                         lifted (assigned opts)]
                     [(when (seq alts) (if (next alts) (into [:or] alts) (first alts)))
                      ;; [:lift v] sends v as one parameter, a keyword label and a map too
-                     [:tuple {:error/fn lift-message :pg/type (:pg/type (shape/column-props c))} [:= {:error/message (str "should be :lift, [:lift v]: HoneySQL writes a vector of values as " (in-a-row :vector) ", which no column takes")} :lift] lifted]
+                     [:tuple {:error/fn lift-message :pg/type (:pg/type (shape/column-props c))} [:= {:error/message (str "should be :lift, [:lift v]: HoneySQL writes a vector of values as " (in-a-row :vector) ", no value of the column")} :lift] lifted]
                      lifted
                      ;; [x] or (x), which HoneySQL writes (?), x's own value
                      [:sequential {:min 1 :max 1 :error/message "should be [v], which HoneySQL writes (?), v one value"}

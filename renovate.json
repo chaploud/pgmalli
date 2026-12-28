@@ -31,12 +31,13 @@
       "groupName": "dev deps"
     },
     {
-      "description": "What a user's project pulls in, in a PR of its own (overrides the rule above)",
+      "description": "What a user's project pulls in, in a PR of its own (overrides the rule above): bb.edn's too, which a test holds to deps.edn's versions",
       "matchFileNames": [
-        "deps.edn"
+        "deps.edn",
+        "bb.edn"
       ],
       "matchDepNames": [
-        "org.clojure/data.json",
+        "metosin/jsonista",
         "metosin/malli",
         "org.clojure/test.check"
       ],

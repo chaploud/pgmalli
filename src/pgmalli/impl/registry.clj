@@ -92,6 +92,7 @@
    without the trigger, which fills what it fills alone."
   [row derived registry strict?]
   (let [[_ props & entries] row
+        entries (map #(let [[k p s] (shape/entry-parts %)] [k p (shape/as-written s)]) entries)
         entries (keep (case derived
                         "insert" #(insert-entry registry %)
                         "update" #(let [[k p s] (shape/entry-parts %)]
@@ -164,7 +165,7 @@
                 (:any :some) (cond (types/json? (:pg/type p)) {:gen/schema json-value}
                                    (:literals (types/entry (shape/type-name p))) {:gen/elements (:literals (types/entry (shape/type-name p)))}
                                    ;; NULL where the column takes it; a NOT NULL one has no value to generate
-                                   (= :any t) (when (:pg/type p) {:gen/elements [nil]})
+                                   (and (= :any t) (not (:pg/not-null-not-valid p))) (when (:pg/type p) {:gen/elements [nil]})
                                    (:pg/type p) {:gen/gen (cannot-make where (:pg/type p))})
                 nil)]
     (cond
@@ -265,9 +266,8 @@
         base (if (and (qualified-keyword? v) (not (#{"time" "pg"} (namespace v)))) [:ref v] v)
         s (shape/merge-props base props)]
     (cond nullable? [:maybe s]
-          (= :any s) :some
-          (and (vector? s) (= :any (first s))) (assoc s 0 :some)
-          :else s)))
+          (shape/maybe? s) s
+          :else (shape/not-null s))))
 
 (defn- checked-shapes!
   "shapes when each key names a column of rows (:schema.table/column) with a malli schema. An

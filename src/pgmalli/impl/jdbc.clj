@@ -345,6 +345,10 @@
   [why]
   [:pg/is {:pg/pred :none :error/message (str "should be no value: " why)}])
 
+(def real-held
+  "A number within a real's range: PostgreSQL refuses one past it."
+  [:pg/is {:pg/pred :real-number :error/message "should be within a real's range"}])
+
 (declare array-type*)
 
 (defn array-type
@@ -373,7 +377,11 @@
         t (if (and elem (accept/number-type? elem) (not (accept/integer-type? elem)))
             (let [own (set (map value-kind (shape/alternatives (shape/non-null t))))
                   more (remove (comp own value-kind) [:int 'decimal? :double])
-                  w (shape/either (concat (shape/alternatives (shape/non-null t)) more) t)]
+                  w (shape/either (concat (shape/alternatives (shape/non-null t)) more) t)
+                  ;; as a real column's own value is held
+                  w (if (types/single-precision? elem)
+                      (shape/either (map #(if (and (#{'decimal? 'integer? 'float? :double} (value-kind %)) (not (types/single-precision? (:pg/type (shape/props %))))) [:and % real-held] %) (shape/alternatives w)) w)
+                      w)]
               (if (shape/maybe? t) [:maybe w] w))
             t)
         e (cond (= :compare use) (shape/non-null t)

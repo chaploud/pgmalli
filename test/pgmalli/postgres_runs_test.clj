@@ -630,7 +630,7 @@
                               (catch Exception e (is (nil? e) (str table " generates nothing: " (ex-message e)))))]
               row rows
               ;; matrix's domains are CHECK (VALUE IS NOT NULL), which no schema tells; and the
-              ;; columns of #26's types taking values PostgreSQL refuses
+              ;; columns whose length no schema checks
               :let [row (into {} (remove #(re-find #"^da?_|^[ca]_character$|^a_(varchar|char)_" (name (key %)))) row)]
               :when (seq row)]
         (is (m/validate s row {:registry reg}))
@@ -715,3 +715,39 @@
     (is (= [(.plusMillis (java.time.Duration/ofHours 1) 2500) (java.time.Duration/ofMillis -500) (java.time.Period/of 1 2 3)] [(:rd rows) (:rn rows) (:rp rows)])
         "a time alone a Duration, its fraction and sign kept; years, months and days alone a Period")
     (is (instance? org.postgresql.util.PGInterval (:rm rows)) "of both, whose day is no 24 hours, pgjdbc's PGInterval")))
+
+(deftest an-argument-takes-a-value-where-postgresql-does
+  (when *db*
+    (exec-sql! "CREATE EXTENSION IF NOT EXISTS citext;
+                CREATE TABLE edges (id int PRIMARY KEY, ra real[], s text, ia int[]);
+                INSERT INTO edges (id) VALUES (1);")
+    (let [reg (pgmalli/registry (generated {:db *db*} "public"))
+          document {:select [:d.ia] :from [[[:jsonb_populate_record [:cast nil :edges] :?x] :d]]}]
+      (doseq [[q vs]
+              [[{:update :edges :set {:ra :?x}} [[1.5M] [1E300M] [1E300] [0.1] [Float/POSITIVE_INFINITY] [(biginteger (.pow 10M 300))]]]
+               [{:select [:id] :from [:edges] :where [:= :ra :?x]} [[1.5M] [1E300M] [Float/POSITIVE_INFINITY]]]
+               [document [{:ia [1 2]} {:ia [[1 2] [3 4]]} {:ia [[1] [2 3]]} {:ia [[1.5M]]}]]
+               [{:select [[[:lower :?x] :v]]} ["A" :A (pg-object "int4range" "[1,3)") (pg-object "int4multirange" "{[1,3)}") 1 1.5M true]]
+               [{:select [[[:upper :?x] :v]]} ["A" 1]]
+               [{:select [[[:bool :?x] :v]]} ["t" (int 1) :t]] [{:select [[[:date :?x] :v]]} ["2026-01-01" :2026-01-01]]
+               ;; of 16 bytes: PostgreSQL 19 has a function uuid(bytea)
+               [{:select [[[:uuid :?x] :v]]} [:abcdefghijklmnop]] [{:select [[[:text :?x] :v]]} [:a "a"]] [{:select [[[:citext :?x] :v]]} [nil :a "a"]]
+               [{:insert-into [[:edges [:id :s]] {:values [[7 :?x]]}]} ["a" nil]] [{:insert-into [[:edges [:id]] {:values [[:?x]]}]} [8 nil "a"]]]
+              :let [t (:x (:args (h/analyze reg q)))]
+              v vs]
+        (let [error (try (next.jdbc/with-transaction [tx (datasource) {:rollback-only true}]
+                           (jdbc/execute! tx (sql/format q {:params {:x v}})) nil)
+                         (catch java.sql.SQLException e (ex-message e)))]
+          (is (= (nil? error) (m/validate t v {:registry reg})) (str (pr-str q) " " (pr-str v) ": " error)))))))
+
+(deftest a-call-of-a-types-name-takes-a-value-sent-untyped-where-postgresql-does
+  (when *db*
+    (let [reg (registry)]
+      (doseq [n (distinct (mapcat (fn [[t e]] (cons t (:aliases e))) (remove (comp :extension val) types/types)))
+              :when (re-matches #"[a-z0-9_]+" n)
+              :let [q {:select [[[(keyword n) :?x] :v]]}
+                    error (try (jdbc/execute! (datasource) (sql/format q {:params {:x nil}})) nil
+                               (catch java.sql.SQLException e e))]
+              ;; INT(x), a syntax error whatever x is
+              :when (not= "42601" (some-> ^java.sql.SQLException error .getSQLState))]
+        (is (= (nil? error) (m/validate (:x (:args (h/analyze reg q))) nil {:registry reg})) (str n " " (some-> error ex-message)))))))

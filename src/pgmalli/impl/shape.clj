@@ -283,7 +283,7 @@
    :or or :and of no :pg/type (a numeric's, its column's properties on its first alternative),
    not into a shape's alternatives or the values it holds (their own defaults)."
   [t]
-  (let [t (without-props t [:pg/identity :pg/generated :default :pg/default])]
+  (let [t (without-props t [:pg/identity :pg/generated :default :pg/default :pg/not-null-not-valid])]
     (if (and (#{:maybe :or :and} (head t)) (not (:pg/type (props t))))
       (into [(first t)] (map #(if (map? %) % (without-column-props %))) (rest t))
       t)))
@@ -321,6 +321,21 @@
   "A column schema without its [:maybe ...]: what a value must be when it is not NULL."
   [schema]
   (if (maybe? schema) (last schema) schema))
+
+(defn not-null
+  "Column schema s without NULL: a column of any type still has to be something, as :any takes
+   nil and :some does not."
+  [s]
+  (let [s (non-null s)]
+    (cond (= :any s) :some
+          (and (vector? s) (= :any (first s))) (assoc s 0 :some)
+          :else s)))
+
+(defn as-written
+  "Column schema s as a write holds it: without NULL where a NOT NULL NOT VALID constraint leaves it
+   to the rows from before it."
+  [s]
+  (if (:pg/not-null-not-valid (column-props s)) (not-null s) s))
 
 (defn merge-props
   "Schema data with properties merged in (plainly; render's with-props narrows bounds)."

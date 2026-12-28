@@ -316,3 +316,13 @@
         column (fn [k] (some #(when (= k (first %)) (last %)) (drop 2 (:pg.public/t registry))))]
     (is (= [:ref {:pg/type "text"} :my.app/code] (column :b)) "[k {...}] of a name is no schema malli builds")
     (is (= [:time/instant {:pg/type "text"}] (column :c)) "a type of malli's or pgmalli's own takes properties as it is")))
+
+(deftest a-not-null-not-valid-column-and-a-period-foreign-key-are-marked
+  (let [{:keys [registry]} (r/rendered (p/facts {:name "public" :types {}
+                                                 :tables {"b" {:columns [{:name "id" :position 1 :data_type "integer" :is_nullable true :not_null_not_valid "id_nn"}
+                                                                         {:name "v" :position 2 :data_type "daterange" :is_nullable true}]
+                                                               :constraints {"b_fk" {:name "b_fk" :type "FOREIGN KEY" :columns ["id" "v"]
+                                                                                     :references {:period true :schema "public" :table "a" :columns ["id" "v"]}}}}}}))
+        [_ props [_ id]] (:pg.public/b registry)]
+    (is (= [:maybe [:pg/integer {:pg/type "integer" :pg/not-null-not-valid true}]] id))
+    (is (= [{:columns ["id" "v"] :table "public.a" :to ["id" "v"] :period true}] (:pg/foreign-keys props)))))

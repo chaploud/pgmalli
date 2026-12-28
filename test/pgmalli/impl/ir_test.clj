@@ -70,8 +70,8 @@
       (is (= ["group_id" "code"] (get-in members ["members_uniq" :columns])))
       (is (false? (get-in members ["members_uniq" :nulls_not_distinct])))
       (is (true? (get-in members ["members_tag_key" :nulls_not_distinct])))
-      (is (= {:match "SIMPLE" :schema "public" :table "groups" :columns ["id"]} (get-in members ["members_group_id_fkey" :references])))
-      (is (= {:match "FULL" :schema "public" :table "groups" :columns ["id" "code"]} (get-in members ["members_group_code_fkey" :references]))))))
+      (is (= {:period false :match "SIMPLE" :schema "public" :table "groups" :columns ["id"]} (get-in members ["members_group_id_fkey" :references])))
+      (is (= {:period false :match "FULL" :schema "public" :table "groups" :columns ["id" "code"]} (get-in members ["members_group_code_fkey" :references]))))))
 
 (deftest a-partition-is-a-table-and-a-foreign-type-is-qualified
   (when *db*

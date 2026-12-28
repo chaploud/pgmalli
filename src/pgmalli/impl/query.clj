@@ -594,14 +594,15 @@
   (shape/row-props (get (::schemas registry) (shape/table-key table))))
 
 (defn assigned-column
-  "{:schema :table :opaque? :nullable?} of the column an assignment (positions) writes, nil
-   :schema where it is not told; nullable? where NULL may go there: the column takes it, a
-   BEFORE row trigger for the write may fill it (an INSERT's value is the row proposed, whose
-   NOT NULL PostgreSQL checks before ON CONFLICT DO UPDATE)."
+  "{:schema :table :opaque? :nullable? :triggers} of the column an assignment (positions) writes, nil
+   :schema where it is not told; nullable? where NULL may go there: the column takes it, or
+   triggers, BEFORE row triggers for the write, may fill it (an INSERT's value is the row proposed,
+   whose NOT NULL PostgreSQL checks before ON CONFLICT DO UPDATE)."
   [registry {:keys [assign target event]}]
-  (let [{s :schema :keys [table opaque?] :as c} (resolve-column registry target assign)]
-    (assoc c :nullable? (boolean (or (and s (shape/maybe? s))
-                                     (and s (not opaque?) (shape/filled-by-trigger? (table-props registry table) event)))))))
+  (let [{s :schema :keys [table opaque?] :as c} (update (resolve-column registry target assign) :schema shape/as-written)
+        takes? (and s (shape/maybe? s))
+        triggers (when (and s (not takes?) (not opaque?)) (shape/before-triggers (table-props registry table) event))]
+    (assoc c :nullable? (boolean (or takes? triggers)) :triggers triggers)))
 
 (defn enum-type
   "The type of an enum type's column, of a domain over one, or of an expression's value of one."

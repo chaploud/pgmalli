@@ -23,7 +23,7 @@
                                                            :partial? (the index has a predicate)
                                                            :predicate (its predicate, where ir.sql reads it: [[:= column value] [:is-null column] ...])
                                                            :deferrable?}
-     :references   FOREIGN KEY                            {:columns :match (:simple or :full) :to {:schema :table :columns} :valid? (false for NOT VALID)}
+     :references   FOREIGN KEY                            {:columns :match (:simple or :full) :to {:schema :table :columns} :period? :valid? (false for NOT VALID)}
      :not-enforced a NOT ENFORCED FOREIGN KEY             {:constraint :input} (nothing to render)
      :trigger      a row-level trigger left enabled       {:name :before :insert :update :delete} (nothing to render)
      :inherited    a table other tables inherit (not as partitions) {} (nothing to render)
@@ -100,6 +100,7 @@
                     [(cond-> (merge base {:fact :references :constraint cname :columns columns
                                           :match (if (= "FULL" (:match references)) :full :simple)
                                           :to (select-keys references [:schema :table :columns])})
+                       (:period references) (assoc :period? true)
                        (false? is_valid) (assoc :valid? false))])
     []))
 
