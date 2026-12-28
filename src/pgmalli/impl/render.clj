@@ -37,13 +37,6 @@
       (and (#{:string :ref :enum} base) (string? lit)) lit
       (and (= :boolean base) (boolean? lit)) lit)))
 
-(defn- rejecting-nil
-  "A column of any type still has to be something: :any takes nil, :some does not."
-  [schema]
-  (cond (= :any schema) :some
-        (and (vector? schema) (= :any (first schema))) (assoc schema 0 :some)
-        :else schema))
-
 (defn type-name
   "The type a column type names, without schema or typmod, by the name pgmalli.impl.types keys
    it by (\"public.inet\" is inet, \"int4\" integer)."
@@ -71,11 +64,13 @@
                             ;; a numeric(p, s)'s, which values generate within
                             :pg/precision (:precision ps)
                             :pg/scale (:scale ps)
+                            ;; NOT NULL NOT VALID: read, the column may be NULL; written, not
+                            :pg/not-null-not-valid (when (some (comp #{:not-null} :fact) facts) true)
                             :pg/default (cond (some? default) default default-sql {:sql default-sql})
                             :default (when (some? default) (default-value base default))
                             :pg/identity identity
                             :pg/generated (some->> generated (hash-map :sql))})]
-    {:schema (if nullable? [:maybe s] (rejecting-nil s))
+    {:schema (if nullable? [:maybe s] (shape/not-null s))
      :unrendered (when unknown [unknown])}))
 
 (defn- map-props [schema-name table tfacts]
@@ -97,7 +92,9 @@
                                                (cond-> {:columns (:columns f)
                                                         :table (str (get-in f [:to :schema]) "." (get-in f [:to :table]))
                                                         :to (get-in f [:to :columns])}
-                                                 (= :full (:match f)) (assoc :match :full)))))
+                                                 (= :full (:match f)) (assoc :match :full)
+                                                 ;; the last column, a range, is contained in the ranges referenced
+                                                 (:period? f) (assoc :period true)))))
             :pg/exclude (not-empty (vec (for [f (sort-by :constraint (filter (comp #{:exclude} :fact) tfacts))]
                                           (cond-> {:constraint (:constraint f) :using (:method f) :elements (:elements f)}
                                             (:partial? f) (assoc :where true)))))

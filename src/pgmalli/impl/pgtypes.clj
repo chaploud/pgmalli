@@ -50,10 +50,10 @@
                              :else bounds)))}))
 
 (defn real-number?
-  "Whether number n (a Long, a BigDecimal ...) converts to a real: finite as a double, and
-   within single precision's range."
+  "Whether number n (a Long, a BigDecimal ...) converts to a real: an infinity, or finite as a
+   double and within single precision's range."
   [n]
-  (let [d (double n)] (and (not (Double/isInfinite d)) (float4? d))))
+  (let [d (double n)] (if (Double/isInfinite d) (float? n) (float4? d))))
 
 (def double-schema
   ":double, a real (:pg/type) within single precision's range: PostgreSQL rejects a value that

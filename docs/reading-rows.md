@@ -88,12 +88,12 @@ What each type comes back as:
 | `date` | `java.time.LocalDate`; `infinity` `LocalDate/MAX`, `-infinity` `MIN` |
 | `time` | `java.time.LocalTime`; `24:00` `LocalTime/MAX` |
 | `timetz` | `java.time.OffsetTime`; `24:00` `OffsetTime/MAX`, as pgjdbc reads it, its offset lost (`-18:00`), which PostgreSQL refuses written back |
-| an array | a vector of its elements, each read as above, NULL nil; a multi-dimensional array a vector of vectors, which pgmalli types as one-dimensional (PostgreSQL's type does not say the dimensions); an array of a domain's elements as pgjdbc returns them, `PGobject`s of the domain |
+| an array | a vector of its elements, each read as above, NULL nil; a multi-dimensional array a vector of vectors, which pgmalli types as one-dimensional (PostgreSQL's type does not say the dimensions), so `as-read` refuses it; an array of a domain's elements as pgjdbc returns them, `PGobject`s of the domain |
 | `money` | a `PGobject` of `money`, its text (`$1,000.50`, as the server's `lc_monetary` writes it), which pgjdbc's `Double` neither holds exactly nor reads past 999.99 |
 | `json`, `jsonb` | parsed: an object a map of keyword keys, an array a vector, `null` nil, an integer an `Integer`, a `Long` past it, a `BigInteger` past that (jsonista's), a fraction a `Double`, booleans and strings as they are; a document nested deeper than the thread's stack holds a `:pgmalli.error/fault` naming the column |
-| an enum type, a domain over one | its label, a keyword (`:active`), of an enum type of the registry `builder` is given; another enum's a `String` |
+| an enum type, a domain over one | its label, a keyword (`:active`), of an enum type of the registry `builder` is given; another enum's a `String`, and one named `text`, `name` or `varchar` in a schema of the `search_path`, which pgjdbc names as `pg_catalog`'s type |
 | `interval` | whole: of years, months and days alone a `Period`, of a time alone a `Duration` (its fraction and sign kept), of both (`1 day 02:00`, whose day is no 24 hours across a change of offset) pgjdbc's `PGInterval` |
-| every other type | as pgjdbc returns it: `real` a `Float`, `bit(1)` a `Boolean`, a numeric `NaN` or infinity a `Double`, `citext`, `bit(n)` (n > 1), `bit varying`, `inet` and the other types of `[:any]` a `PGobject` (`hstore` a `java.util.Map`, `xml` a `java.sql.SQLXML`) |
+| every other type | as pgjdbc returns it: `real` a `Float`, `bit(1)` a `Boolean`, a numeric `NaN` or infinity a `Double`, `citext`, `bit(n)` (n > 1), `bit varying`, `inet` and the other types of `[:any]` a `PGobject` (`hstore` a `java.util.Map`, `xml` a `java.sql.SQLXML`); a composite type a `PGobject` of its text, of the type's name as pgjdbc gives it: one named as a `pg_catalog` type (`date`) PostgreSQL reads back as that type, so cast it in the query (`[:cast :?x :public.date]`) |
 
 `builder` reads where next.jdbc builds a row (`execute!`, `execute-one!`). `plan`'s `(:col
 row)` builds none and reads the column as pgjdbc returns it (a `java.sql.Timestamp`, a

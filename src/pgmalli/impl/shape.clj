@@ -114,6 +114,23 @@
   [s]
   (and (vector? s) (= :maybe (first s))))
 
+(declare column-props non-null)
+
+(defn not-null
+  "Column schema s without NULL: a column of any type still has to be something, as :any takes
+   nil and :some does not."
+  [s]
+  (let [s (non-null s)]
+    (cond (= :any s) :some
+          (and (vector? s) (= :any (first s))) (assoc s 0 :some)
+          :else s)))
+
+(defn takes-null?
+  "Whether a write may put NULL into a column of schema s: a nullable one, but not one of a NOT
+   NULL NOT VALID constraint, which rows from before it alone may leave NULL."
+  [s]
+  (and (maybe? s) (not (:pg/not-null-not-valid (column-props s)))))
+
 (defn column-props
   "Properties of a column schema, looking through [:maybe ...]."
   [s]
@@ -283,7 +300,7 @@
    :or or :and of no :pg/type (a numeric's, its column's properties on its first alternative),
    not into a shape's alternatives or the values it holds (their own defaults)."
   [t]
-  (let [t (without-props t [:pg/identity :pg/generated :default :pg/default])]
+  (let [t (without-props t [:pg/identity :pg/generated :default :pg/default :pg/not-null-not-valid])]
     (if (and (#{:maybe :or :and} (head t)) (not (:pg/type (props t))))
       (into [(first t)] (map #(if (map? %) % (without-column-props %))) (rest t))
       t)))

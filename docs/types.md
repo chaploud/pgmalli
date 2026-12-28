@@ -63,6 +63,7 @@ Column schemas carry where they came from:
 | `:pg/default` | a literal, or `{:sql "now()"}`, the default expression's SQL as the database prints it |
 | `:default` | malli's default, for a literal default |
 | `:pg/identity` | `:always`, `:default` or `:serial` |
+| `:pg/not-null-not-valid` | `true`: of a `NOT NULL ... NOT VALID` constraint (PostgreSQL 18), so `[:maybe ...]`, as rows from before it may hold NULL; a write takes none |
 | `:pg/generated` | `{:sql "..."}`, the SQL of the expression the database computes the column from |
 
 The table's map carries:
@@ -76,7 +77,7 @@ The table's map carries:
 | `:pg/inherited` | `true`: other tables inherit it (not as partitions), so a query reads their rows too |
 | `:pg/before-triggers` | `{:insert ["fill_owner"]}`: BEFORE row triggers, which may fill a row before NOT NULL is checked; a partitioned table's its partitions' too |
 | `:pg/exclude` | `[{:constraint "slots_room_seat_excl" :using "gist" :elements [{:column "room" :op "="} ...]}]`; an expression's element `:column nil` (no expression is read); `:where true` for a partial one |
-| `:pg/foreign-keys` | `[{:columns ["group_id"] :table "public.groups" :to ["id"]}]`; `:match :full` for `MATCH FULL` |
+| `:pg/foreign-keys` | `[{:columns ["group_id"] :table "public.groups" :to ["id"]}]`; `:match :full` for `MATCH FULL`, `:period true` where the last column is a `PERIOD` (PostgreSQL 18): a range the ranges referenced cover, not one equal to it |
 
 An identifier that is not a plain name (`Order Items`) makes a string key:
 `"pg.public/Order Items"`, `"pg.public.Order Items/insert"`; a `\`, `/` or `.` of the schema's name

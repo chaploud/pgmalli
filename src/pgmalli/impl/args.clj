@@ -72,7 +72,7 @@
         bounds (cond-> {} min (assoc :min min) max (assoc :max max))]
     (cond (types/single-precision? t) (if (and (= :double (shape/head a)) (types/single-precision? (:pg/type (shape/props a))))
                          a
-                         [:and a [:pg/is {:pg/pred :real-number :error/message "should be within a real's range"}]])
+                         [:and a jdbc/real-held])
           (empty? bounds) a
           (#{:int :double} (shape/head a)) (if (vector? a) (update a 1 merge bounds) [a bounds])
           :else (into [:and a] (remove nil? [(when min [:>= min]) (when max [:<= max])])))))
@@ -501,7 +501,16 @@
                       (some->> (for [s (map #(query/named-type-schema registry opts %) (resolve/argument-types [:free] 0 os)) :when s
                                      a (shape/alternatives (shape/non-null (accepted-type registry s :call opts)))]
                                  (unlabel a))
-                               seq shape/distinct-kinds)))]
+                               seq shape/distinct-kinds)))
+        ;; the type's name of a call read as a cast whose argument PostgreSQL refuses untyped: it
+        ;; looks for a function f(unknown), and there is none, or several (bool(unknown) is not
+        ;; unique); a string type it converts to by its output, and json(x) is its grammar's own
+        typed-call (fn [call]
+                     (let [[_ n :as parts] (syntax/call-parts call)
+                           os (query/reached registry opts parts)]
+                       (when (and (not (:inline (:format opts))) (not= "json" n) (not (accept/string-type? n))
+                                  (or (empty? (resolve/candidates os 1)) (resolve/untyped-refused? :functions [:free] 0 os)))
+                         n)))]
     ;; a cast of an argument once, a literal's each time it is written
     (for [[x chain k elements?] (let [arg? (fn [[_ _ k e]] (or (syntax/param-key k) e))] (concat (distinct (filter arg? casts)) (remove arg? casts)))
           :let [s (:schema (query/expression-type registry chain x opts))]
@@ -517,8 +526,11 @@
                     ;; compared, PostgreSQL evaluates the cast only where its plan reaches it (a row
                     ;; the other conditions keep, or once ahead of the scan), so its ranges may never be checked
                     (= (get compared x 0) (uses x)) query/loose
-                    (< (get refusing x 0) (uses x)) query/nullable)]]
-      (if (or (syntax/param-key k) elements?)
+                    (< (get refusing x 0) (uses x)) query/nullable)
+                by-value (when (and (syntax/param-key k) (not elements?)) (some-> (calls x) typed-call))]]
+      (cond
+        by-value [k (or (typed-only t) t) {:typed-only by-value}]
+        (or (syntax/param-key k) elements?)
         [k (if elements?
              (cast-arrays registry s t opts)
              (cond-> t (and (vector? t) (= :cast (first x)))
@@ -530,6 +542,7 @@
                                              (into [:enum (select-keys (shape/column-props es) [:pg/type])] ls)
                                              es)))))]
         ;; a literal cast to an enum type: its labels
+        :else
         [(literal-key k {:type (query/enum-type registry s) :function "CAST" :schema s}) t]))))
 
 (defn- assignment-args
@@ -539,7 +552,7 @@
   (for [{:keys [x chain assign event] :as a} (syntax/assignments ps)
         :let [{c :schema :keys [table nullable?]} (query/assigned-column registry a)
               ;; a NOT NULL column a BEFORE row trigger may fill: nil goes there for it alone
-              triggers (when (and c nullable? (not (shape/maybe? c))) (shape/before-triggers (query/table-props registry table) event))
+              triggers (when (and c nullable? (not (shape/takes-null? c))) (shape/before-triggers (query/table-props registry table) event))
               t (assigned-type registry a :assign opts)
               t (cond-> t (and triggers (vector? t)) (vary-meta assoc ::before-triggers triggers))
               u (array-arg x #{:unnest})
@@ -563,8 +576,11 @@
     (cond (types/json? p) (query/driver-schema registry jdbc/column-read-type s opts)
           ;; the array input's text is in braces, after its dimensions where it names them ([1:2]={1,2})
           ;; each element as a value of the element type's column, which its schema names not (a mood[]'s [:ref mood])
-          (types/element p) [:or [:sequential (query/nullable (json-field-type registry (shape/merge-props (last s) {:pg/type (types/element p)}) opts))]
-                             [:re {:error/message "should be an array's text, {1,2}"} "(?s)^\\s*(\\[[^\\]]*\\]\\s*=\\s*)?\\{.*\\}\\s*$"]]
+          (types/element p) (let [e (query/nullable (json-field-type registry (shape/merge-props (last s) {:pg/type (types/element p)}) opts))]
+                            [:or [:sequential e]
+                             ;; a multi-dimensional one's
+                             [:pg/array e]
+                             [:re {:error/message "should be an array's text, {1,2}"} "(?s)^\\s*(\\[[^\\]]*\\]\\s*=\\s*)?\\{.*\\}\\s*$"]])
           :else (let [t (accepted-type registry s :json opts)]
                   (shape/either (remove #{jdbc/pg-object} (shape/alternatives t)) t)))))
 
@@ -648,7 +664,7 @@
                                      :when (and (or (nil? table) (= table t)) schema (= column written))]
                                  [column (if (not nullable?)
                                            false
-                                           (or (when-not (shape/maybe? schema) (shape/before-triggers (query/table-props registry t) event)) true))]))
+                                           (or (when-not (shape/takes-null? schema) (shape/before-triggers (query/table-props registry t) event)) true))]))
               fields (for [[c cs] columns
                            :let [w (get written c)
                                  t (if cs (json-field-type registry cs opts) :any)]]
@@ -697,6 +713,10 @@
       [o t]
       [(literal-key o {:column (first (filter syntax/column-keyword? typed)) :function (or (syntax/called x) "CASE") :context :compare :schema (:schema r)}) t])))
 
+(def ^:private any-range
+  "The value of an anyrange or anymultirange beside a type: a PGobject of a range type."
+  (shape/merge-props jdbc/pg-object {:error/message "should be a PGobject of a range type (int4range)" :pgmalli/describe "PGobject of a range type"}))
+
 (defn- call-arg-type
   "What a value takes at argument i of a call PostgreSQL may resolve to candidates os, ss the
    schemas of the types they take there: a value of each type, which a :pg/type of one would
@@ -714,7 +734,7 @@
                      ;; beside others, a type pgmalli does not type (pg_lsn for +) takes a PGobject, not any value
                      (shape/either (one-per-kind opts
                                     ((if (:inline (:format opts)) identity classes-joined)
-                                     (for [s ss, x (shape/alternatives (accepted-type registry s held-in opts))]
+                                     (for [s (sort-by #(= any-range %) ss), x (if (= any-range s) [s] (shape/alternatives (accepted-type registry s held-in opts)))]
                                        ;; an array of such a type takes the arrays sent as it
                                        (if (and (= :any (shape/head x)) (not (types/element (:pg/type (shape/column-props s)))))
                                          jdbc/pg-object
@@ -815,11 +835,14 @@
         :when (or (syntax/param-key a) (sent-typed? a opts) (untyped-array? a opts))
         :let [all-ins (if (syntax/param-key a) param-ins literal-ins)
               [ins i] (if (and (syntax/rows-from? n args) (some #{clause} (concat syntax/from-keys syntax/join-keys [:join-by]))) [[(nth all-ins j)] 0] [all-ins j])
-              ss (map #(query/named-type-schema registry opts %) (resolve/argument-types ins i os))
+              ts (resolve/argument-types ins i os)
+              ;; a function's (lower); an operator's of any type beside is told by its value
+              ts (when-not (and (= :operators kind) (some resolve/any-range? ts)) ts)
+              ss (map #(if (resolve/any-range? %) any-range (query/named-type-schema registry opts %)) ts)
               ;; another parameter of the call is of a type its value picks: refused whatever type it is
               sibling-ins (reduce (fn [inss j] (if (and (not= j i) (= :free (nth ins j)))
                                                  (let [ts (resolve/argument-types ins j os)]
-                                                   (if (seq ts) (for [x inss t ts] (assoc x j t)) inss))
+                                                   (if (and (seq ts) (not-any? resolve/any-range? ts)) (for [x inss t ts] (assoc x j t)) inss))
                                                  inss))
                                   [ins] (range (count ins)))
               refused? (and (or (syntax/param-key a) (untyped-array? a opts)) (not (:inline (:format opts))) (every? #(resolve/untyped-refused? kind % i os) sibling-ins))
@@ -943,6 +966,7 @@
       :or (some-> (seq (keep typed-only (shape/alternatives t))) (shape/either nil))
       :enum (let [ls (remove keyword? (shape/entries t))]
               (when (seq ls) (into (enum-head t) ls)))
+      :any (shape/not-null t)
       (when-not (jdbc/untyped-kinds (shape/kind t)) t))))
 
 (defn- with-facts

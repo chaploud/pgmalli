@@ -291,7 +291,7 @@ in the query body, not in a row. `[:lift v]` is a value too, which HoneySQL send
 parameter, `v` of the column's type: an enum label goes as `[:lift :active]`, as HoneySQL
 writes a bare keyword as a column, and a json document as `[:lift {:a 1}]`, as it writes a map
 as a subquery. A vector or list not headed by `:lift` is a row of parameters, which no column
-takes, but `[x]` or `(x)`, which HoneySQL writes `(?)`, `x`. `mg/generate` gives values and `[:lift v]`, a NOT NULL column a trigger may fill a value
+takes ([a string one its text](#stricter-row)), but `[x]` or `(x)`, which HoneySQL writes `(?)`, `x`. `mg/generate` gives values and `[:lift v]`, a NOT NULL column a trigger may fill a value
 too, and of an optional column of whose values malli generates none NULL or nothing (a `PGobject`, a type
 pgmalli does not type, a date under `:inline`): of a required one it fails, its error's
 `:schema` naming the column (`:pgmalli/no-values`).
@@ -759,6 +759,9 @@ PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:i
   a collection in it as its printed text (`IN [1, 2]` of a vector, `IN (1 2)` of a list), which
   PostgreSQL refuses, though `IN (1)` of a list of one integer, finite float or Boolean runs.
   Write the list in the query.
+- <a id="stricter-row"></a>A vector of two values or more written into a column of a string type
+  (`{:set {:nick ["a" "b"]}}`), an `:unlifted-value`: HoneySQL writes it as a row, `(?, ?)`, whose
+  text (`(a,b)`) PostgreSQL stores, which is almost always an array meant. Write the string.
 - <a id="stricter-json-keys"></a>A map `pgmalli.jdbc/sent` sends as `jsonb` with two keys of one text
   (`:a` and `"a"`, `:n/a` and `'n/a`): PostgreSQL keeps the last of them, which is the map's hash
   order's, not the application's. Sending it is an error; keep one key.
@@ -799,6 +802,17 @@ PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:i
   (`CREATE CAST`), and an extension's type's category, are not read: a call whose argument is of
   an extension's type is untyped unless an overload takes the type exactly.
 
+- What a `jsonb` document holds that `pgmalli.jdbc/sent` refuses to write (two keys of one text, a
+  nil key, a `NaN`, a `\u0000`, a `PGobject`), which it says before anything is sent.
+- What PostgreSQL refuses of a value for its range or its own type, saying so: a number past `double
+  precision`'s, or past `real`'s beside a `real` in `coalesce` or CASE, a date or time past its last, an
+  offset past ±15:59:59, a `PGobject` of another type than the column's, and a value of a type no
+  table is made of (`refcursor`, `aclitem`).
+- A call of a type's name its grammar keeps (`[:int :x]`), a syntax error whatever the value, typed as
+  the cast it was meant as: write `[:cast :x :int]`.
+- The length of a `varchar(n)`, `char(n)` or `bit(n)`, and an element of an array of a type pgmalli does
+  not type (`ltree[]`), which the type's input checks: give the column a
+  [shape](../README.md#column-shapes) where your application does.
 - A literal written into the SQL or sent untyped, beyond an enum's labels ([stricter than
   PostgreSQL](#stricter-than-postgresql)); an empty `[:in :id []]` (an argument in `:in` is typed
   non-empty).

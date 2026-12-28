@@ -271,10 +271,25 @@
     (let [[_ data] (registry-of "nv" "CREATE SCHEMA nv; CREATE TABLE nv.t (a int);")]
       ;; NOT NULL NOT VALID is PostgreSQL 18's
       (when (<= 18 (parse-long (types/label-version (:database-version data))))
-        (let [[_ data] (registry-of "nv2" "CREATE SCHEMA nv2; CREATE TABLE nv2.t (a int); INSERT INTO nv2.t VALUES (NULL);
+        (let [[_ data] (registry-of "nv2" "CREATE SCHEMA nv2; CREATE TABLE nv2.t (a int, b int); INSERT INTO nv2.t VALUES (NULL);
                                            ALTER TABLE nv2.t ADD CONSTRAINT a_nn NOT NULL a NOT VALID;")]
           (is (shape/maybe? (last (get-in data [:registry :pg.nv2/t 2]))))
+          (let [reg (pgmalli/registry data)]
+            (is (= [:not-null-violation] (map :kind (:problems (h/analyze reg {:update :nv2.t :set {:a nil}})))))
+            (is (not (m/validate (:a (:args (h/analyze reg {:update :nv2.t :set {:a :?a}}))) nil {:registry reg})) "written, it holds no NULL")
+            (is (= [:missing-required-column] (map :kind (:problems (h/analyze reg {:insert-into :nv2.t :values [{:b 1}]})))) "an INSERT leaving it out writes NULL")
+            (is (not (m/validate :pg.nv2.t/insert {:a nil} {:registry reg})))
+            (is (m/validate (pgmalli/as-read reg :pg.nv2/t) {:a nil :b nil} {:registry reg}) "read, it may be NULL"))
           (is (= [[:not-valid "a_nn"]] (map (juxt :kind :constraint) (:diagnostics data)))))))))
+
+(deftest a-temporal-foreign-key-is-marked
+  (when *db*
+    ;; PERIOD is PostgreSQL 18's
+    (when (<= 18 (parse-long (types/label-version (:database-version (second (registry-of "fk0" "CREATE SCHEMA fk0; CREATE TABLE fk0.t (a int);"))))))
+      (let [[_ data] (registry-of "fk" "CREATE EXTENSION btree_gist; CREATE SCHEMA fk;
+                                        CREATE TABLE fk.a (id int, valid daterange, PRIMARY KEY (id, valid WITHOUT OVERLAPS));
+                                        CREATE TABLE fk.b (id int, valid daterange, FOREIGN KEY (id, PERIOD valid) REFERENCES fk.a (id, PERIOD valid));")]
+        (is (= [{:columns ["id" "valid"] :table "fk.a" :to ["id" "valid"] :period true}] (:pg/foreign-keys (shape/row-props (get-in data [:registry :pg.fk/b])))))))))
 
 (deftest a-trigger-of-one-name-on-two-partitions-is-named-once
   (when *db*

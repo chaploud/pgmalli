@@ -3502,8 +3502,20 @@
            (h/humanize (problems {:insert-into :t :values [{:doc {:a 1}}]}))))
     (is (= [] (problems {:update :t :set {:n [1] :p [1 2] :doc [:lift {:a 1}]}}))
         "(?) is one value; a row type's column may take a row")
-    (is (= [] (problems {:update :t :set {:s ["a" "b"] :ci ["a" "b"]}})) "a string column takes the row's text, (a,b), an extension's of strings too")
+    (is (= [[:s "text"] [:ci "citext"]] (map (juxt :column :type) (problems {:update :t :set {:s ["a" "b"] :ci ["a" "b"]}}))) "a string column too, which would store the row's text, (a,b)")
     (is (= [] (problems {:insert-into :t :values [{:n {:values [[1]]}}]})) "VALUES is a subquery")))
+
+(deftest an-insert-of-a-values-query-is-read-as-one-of-values
+  (doseq [target [[:users [:id :score]]]
+          rows [[[1 :?x] [2 :?x]] [["a" 2]] [[nil 1]] [[1]]]
+          :let [q {:insert-into [target {:values rows}] :returning [:id]}
+                beside (h/analyze registry {:insert-into target :values rows :returning [:id]} opts)
+                a (h/analyze registry q opts)]]
+    (is (= (sql/format q {:params {:x 1}}) (sql/format {:insert-into target :values rows :returning [:id]} {:params {:x 1}})))
+    (is (= (dissoc beside :problems) (dissoc a :problems)))
+    (is (= (map #(dissoc % :in) (:problems beside)) (map #(dissoc % :in) (:problems a)))))
+  (is (= [:insert-into 1 :values 0 0] (syntax/written-path {:insert-into [:t {:values [[:a]]}]} [:values 0 0]))
+      "where it is in the query as written"))
 
 (deftest distinct-on-reads-an-output-column-as-order-by-does
   (is (= [] (check {:select-distinct-on [[:s] [:score :s]] :from [:users] :order-by [:s]}))))

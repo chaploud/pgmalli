@@ -299,7 +299,7 @@ problems it reports:
 | `:missing-required-column` | an INSERT lacking a required column |
 | `:not-null-violation` | NULL written into a NOT NULL column |
 | `:row-value` | a vector of two values or more as an operand or a function's argument (`[:= :id [:any [1 2]]]`, `[:array_length [1 2] 1]`), which HoneySQL writes as a row, `(?, ?)`, compared with no row (a composite, another row, a column of a row type); with `:function` and `:value`. Write `[:lift v]` |
-| `:unlifted-value` | a map, or a vector of none or of two values or more (none alone into a column of a string type, which takes the row's text), written into a column (`:set`, `:values`, `:do-update-set`), which HoneySQL writes as a subquery or a row of parameters; with `:value` and the column's `:type` |
+| `:unlifted-value` | a map, or a vector of none or of two values or more, written into a column (`:set`, `:values`, `:do-update-set`), which HoneySQL writes as a subquery or a row of parameters; with `:value` and the column's `:type` |
 | `:read-only-column` | a value written into a generated or identity ALWAYS column |
 | `:values-arity` | a `:values` row not as long as `:columns` |
 | `:enum-literal` | a literal (a string, `[:lift "s"]`, `[:inline "s"]`, `[:lift :kw]`, a number) outside an enum type's labels where PostgreSQL types it as the enum: compared, in an IN list or ANY's array, assigned, beside the enum in `coalesce`, `greatest`, `least`, `nullif` or CASE's values, or cast to it; with `:allowed`, and `:column` (the column, or the expression compared or resolved beside) or, cast, `:type` |

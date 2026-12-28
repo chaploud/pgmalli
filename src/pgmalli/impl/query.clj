@@ -600,7 +600,7 @@
    NOT NULL PostgreSQL checks before ON CONFLICT DO UPDATE)."
   [registry {:keys [assign target event]}]
   (let [{s :schema :keys [table opaque?] :as c} (resolve-column registry target assign)]
-    (assoc c :nullable? (boolean (or (and s (shape/maybe? s))
+    (assoc c :nullable? (boolean (or (and s (shape/takes-null? s))
                                      (and s (not opaque?) (shape/filled-by-trigger? (table-props registry table) event)))))))
 
 (defn enum-type

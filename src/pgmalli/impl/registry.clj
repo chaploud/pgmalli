@@ -92,6 +92,7 @@
    without the trigger, which fills what it fills alone."
   [row derived registry strict?]
   (let [[_ props & entries] row
+        entries (map #(let [[k p s] (shape/entry-parts %)] (if (and (shape/maybe? s) (not (shape/takes-null? s))) [k p (shape/not-null s)] %)) entries)
         entries (keep (case derived
                         "insert" #(insert-entry registry %)
                         "update" #(let [[k p s] (shape/entry-parts %)]
