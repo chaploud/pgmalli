@@ -402,7 +402,7 @@
                                   (when ts (for [[c t] added] [c (some-> t types/type-schema)])))
                     ;; a CTE's name may list new names for its columns, by position; a recursive one's are
                     ;; its first member's types, of no table (its UNION's), NULL in the later rows too
-                    types (when ts (into {} (for [[c t] named] [c (if (and t recursive?) (nullable (shape/without-column-props t)) t)])))]
+                    types (when ts (into {} (for [[c t] named] [c (if (and t recursive?) (nullable (shape/without-column-props (shape/database-type t))) t)])))]
                 (cond-> sc types (update alias assoc :types types :order (mapv first named)))))
             sc items)))
 
@@ -527,6 +527,14 @@
           (some #(pos? (nth % 6 0)) hits) nil
           (and opaque (>= 1 (count (remove #(nth % 2) hits))))
           (let [[alias table] opaque] {:table (or table alias) :column column :schema nil :nullable? true :opaque? true}))))
+
+(defn own-values-schema
+  "The column schema, its shape too, of a value equal to column col of a scope chain; nil for a
+   column JOIN ... USING merges, which may be another table's than the shape's."
+  [registry chain col]
+  (let [[alias column] (syntax/split-column col (::format registry))]
+    (when-not (and (nil? alias) (some #(contains? (::using (meta %)) column) (syntax/chain chain)))
+      (:schema (resolve-column registry chain col)))))
 
 (defn tables
   "{:reads #{\"schema.table\" ...} :writes #{...}}: the tables and views a query reads (FROM,

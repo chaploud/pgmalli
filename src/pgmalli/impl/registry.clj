@@ -133,6 +133,10 @@
    columns keep the schema's own bounds."
   [s key? where]
   (let [[t p] (if (and (vector? s) (map? (second s))) [(first s) (second s)] [(if (vector? s) (first s) s) {}])
+        ;; within lo to hi, or a shape's own bounds
+        between (fn [lo hi]
+                  {:gen/min (or (:min p) (first (sort (remove nil? [lo (:max p)]))))
+                   :gen/max (or (:max p) (last (sort (remove nil? [hi (:min p)]))))})
         hints (case t
                 (:int :pg/integer :pg/smallint) (when key?
                        (let [lo (max 1 (:min p Long/MIN_VALUE)) hi (min 100000 (:max p Long/MAX_VALUE))]
@@ -152,10 +156,10 @@
                               :gen/fmap #(let [d (.setScale (bigdec %) (int s) java.math.RoundingMode/DOWN)] (if (pos? (.compareTo (.abs d) lim)) lim d))}))
                 ;; a real: a Float within the range a value of one is held to
                 :double (when (types/single-precision? (shape/type-name p))
-                          {:gen/schema [:double {:min -1e6 :max 1e6}] :gen/fmap float})
-                :time/instant {:gen/min (java.time.Instant/parse "2025-01-01T00:00:00Z") :gen/max (java.time.Instant/parse "2025-12-31T23:59:59Z")}
-                :time/local-date-time {:gen/min (java.time.LocalDateTime/parse "2025-01-01T00:00:00") :gen/max (java.time.LocalDateTime/parse "2025-12-31T23:59:59")}
-                :time/local-date {:gen/min (java.time.LocalDate/parse "2025-01-01") :gen/max (java.time.LocalDate/parse "2025-12-31")}
+                          {:gen/schema [:double {:min (:min p -1e6) :max (:max p 1e6)}] :gen/fmap float})
+                :time/instant (between (java.time.Instant/parse "2025-01-01T00:00:00Z") (java.time.Instant/parse "2025-12-31T23:59:59Z"))
+                :time/local-date-time (between (java.time.LocalDateTime/parse "2025-01-01T00:00:00") (java.time.LocalDateTime/parse "2025-12-31T23:59:59"))
+                :time/local-date (between (java.time.LocalDate/parse "2025-01-01") (java.time.LocalDate/parse "2025-12-31"))
                 ;; PostgreSQL takes offsets up to 15:59:59, java.time up to 18:00
                 :time/offset-time {:gen/schema [:tuple :time/local-time [:enum -5 0 9]]
                                    :gen/fmap (fn [[t h]] (java.time.OffsetTime/of t (java.time.ZoneOffset/ofHours h)))}

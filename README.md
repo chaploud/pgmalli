@@ -527,8 +527,11 @@ column's type. That the two agree on the values tried is no proof that they agre
 
 - A schema stricter than the CHECK on purpose is `{:schema [:enum :draft] :narrower? true}`; what
   it takes and the CHECK refuses is still drift. A document's schema always counts as one.
-- Where no value tried tells the two apart (a regex, a `timestamptz`, an array), the column is
-  `:unverified`, never passed: give values, `{:schema [:re "^[A-Z]{3}$"] :values ["ABC"]}`.
+- Declare the columns that have a CHECK: one that has none is `:unverified` (`:no-check`), which is
+  how a CHECK dropped is noticed.
+- A schema of a regex or a function, and a column pgmalli has no values for (a `timestamptz`, an
+  array), is `:unverified` until you give values, some the
+  rule takes and some it refuses: `{:schema [:re "^[A-Z]{3}$"] :values ["ABC" "ABCD" "abc"]}`.
 - A CHECK of several columns is compared with no schema. A list of choices inside one leaves its
   column `:unverified` (`:multi-column`); make the list a CHECK of its own to compare it.
 - A text is tried as the keyword too, as pgmalli sends one: `[:enum :draft]` is for a `text` column.

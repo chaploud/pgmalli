@@ -16,7 +16,7 @@
 (defn- run-sql
   "What the script of resource pgmalli/<file> returns of data given, in a read-only transaction."
   [db file given]
-  (ir/document db (str "SET TRANSACTION READ ONLY;\nSET LOCAL pgmalli.given TO " (ir/literal (json/write given)) ";\n"
+  (ir/document db (str "SET TRANSACTION READ ONLY;\nSET LOCAL standard_conforming_strings = on;\nSET LOCAL pgmalli.given TO " (ir/literal (json/write given)) ";\n"
                        (slurp (io/resource (str "pgmalli/" file))))))
 
 (defn- why-not-alone
@@ -38,6 +38,8 @@
       not_valid (assoc :not-valid true)
       not_enforced (assoc :not-enforced true))
     {:why (if domain nil (why-not-alone key)) :inherited inherited :relation relation
+     ;; a view's column and a partition's copy are written through the table's
+     :written (set (for [c on :when (:written c)] (keyword (:table c) (:column c))))
      :elements (set (for [c on :when (:element c)] (keyword (:table c) (:column c))))}))
 
 (defn read-database
@@ -123,12 +125,14 @@
   (for [n (re-seq #"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])" sql)] (bigdec n)))
 
 (defn- texts-in
-  "The string literals of an expression, and the elements of one that is an array's ('{a,b}')."
+  "The string literals of an expression, and the elements of one that is an array's ('{a,b}'); a
+   quoted name is none, whatever it holds."
   [sql]
   (mapcat (fn [[_ t]]
-            (let [t (str/replace t "''" "'")]
-              (cons t (when (str/starts-with? t "{") (re-seq #"[^{},\"]+" t)))))
-          (re-seq #"'((?:[^']|'')*)'" sql)))
+            (when t
+             (let [t (str/replace t "''" "'")]
+              (cons t (when (str/starts-with? t "{") (re-seq #"[^{},\"]+" t))))))
+          (re-seq #"\"(?:[^\"]|\"\")*\"|'((?:[^']|'')*)'" sql)))
 
 (defn- around [n] [n (dec n) (inc n)])
 
@@ -136,6 +140,11 @@
   {"int2" [Short/MIN_VALUE Short/MAX_VALUE] "int4" [Integer/MIN_VALUE Integer/MAX_VALUE] "int8" [Long/MIN_VALUE Long/MAX_VALUE]})
 
 (defn- date [s] (try (java.time.LocalDate/parse s) (catch java.time.format.DateTimeParseException _ nil)))
+
+(defn- takes?
+  "Whether schema s takes v; not where a function of its own throws for it."
+  [s v]
+  (try (m/validate s v) (catch Exception _ false)))
 
 (defn- example
   "A document schema s takes, its required keys alone; ::none for one this makes none of."
@@ -146,8 +155,35 @@
                 (let [v (when-not (:optional props) (example child))]
                   (cond (:optional props) doc (= ::none v) (reduced ::none) :else (assoc doc k v))))
               {} (m/children s))
-      (reduce (fn [none v] (if (m/validate s v) (reduced v) none))
+      (reduce (fn [none v] (if (takes? s v) (reduced v) none))
               ::none (concat (members s) ["a" "" 1 0 true {} [] #{} nil])))))
+
+(defn- documents
+  "Documents schema s, of a map, takes or may: its example, and that with each value one of its keys
+   lists or is bounded by, and those beside it, one key at a time."
+  [s]
+  (let [s (m/deref-all s) e (example s)]
+    (cond (= ::none e) nil
+          (= :map (m/type s)) (cons e (for [[k _ child] (m/children s), v (members child), x (if (number? v) (around v) [v])] (assoc e k x)))
+          :else [e])))
+
+(defn- opaque?
+  "Whether s holds a regex or a function, of which no value it turns on can be listed."
+  [s]
+  (loop [[s & more] [s] seen #{}]
+    (when s
+      (let [s (m/deref-all s) f (m/form s)]
+        (cond (seen f) (recur more seen)
+              (#{:re :fn} (m/type s)) true
+              :else (recur (concat (filter m/schema? (m/children s)) more) (conj seen f)))))))
+
+(defn- untried
+  "Why the values proposed tell too little of schema, nil where they do: give values."
+  [kind schema sqls]
+  (cond (= :document kind) nil
+        (opaque? schema) "the schema holds a regex or a function, whose values pgmalli cannot list"
+        (and (= :text kind) (some #(< longest %) (concat (keep decimal (filter number? (members schema))) (mapcat numbers-in sqls))))
+        (str "a length past " longest " is not tried")))
 
 (defn- proposed
   "The values to try for a column of this kind: the type's own, schema's, then those the text of its
@@ -165,23 +201,25 @@
       :date (concat [(java.time.LocalDate/of 1970 1 1) (java.time.LocalDate/of 2000 1 1)]
                     (for [d (concat (filter #(instance? java.time.LocalDate %) known) (keep date (mapcat texts-in sqls)))
                           x [d (.minusDays ^java.time.LocalDate d 1) (.plusDays ^java.time.LocalDate d 1)]] x))
-      :document (let [e (example schema)] (cond->> [{} [] "a" 1 true] (not= ::none e) (cons e)))
+      :document (concat (documents schema) [{} [] "a" 1 true])
       [])))
 
 (defn- candidates
-  "[{:sent :value :takes}] for a declared column, each once: :value the one schema takes (:takes),
-   where it takes one."
+  "[{:sent :value :takes :aside}] for a declared column, each once: :value the one schema takes
+   (:takes), where it takes one; NULL :aside where the registry, not the schema, says whether the
+   column takes it: that a CHECK refuses it tells of the CHECK alone."
   [column {:keys [schema values]} sqls]
   (let [kind (kind column)
-        takes? #(try (m/validate schema %) (catch Exception _ false))
-        ;; NULL is the registry's to add by the column, so only a schema that takes it says it does
-        nils (when (and (not (:not_null column)) (takes? nil)) [nil])
+        ;; PostgreSQL holds no such character
+        nul? (fn [s] (some #(and (string? %) (str/includes? % (str (char 0)))) (tree-seq coll? seq s)))
         by-sent (reduce (fn [[order by] v]
                           (let [s (sent kind v)]
                             [(cond-> order (not (contains? by s)) (conj s)) (update by s (fnil into []) (forms kind v))]))
-                        [[] {}] (concat (proposed kind column schema sqls) values nils))]
-    (for [s (first by-sent) :let [fs (get (second by-sent) s) taken (filter takes? fs)]]
-      {:sent s :value (if (seq taken) (first taken) (first fs)) :takes (boolean (seq taken))})))
+                        [[] {}] (concat (proposed kind column schema sqls) values [nil]))]
+    (for [s (first by-sent) :when (not (nul? s))
+          :let [fs (get (second by-sent) s) taken (filter #(takes? schema %) fs)]]
+      {:sent s :value (if (seq taken) (first taken) (first fs)) :takes (boolean (seq taken))
+       :aside (and (nil? s) (or (:not_null column) (empty? taken)))})))
 
 ;;; what PostgreSQL says of them
 
@@ -192,11 +230,11 @@
    CHECK's text has for it."
   [check column values]
   (let [[relation col] (if (:domain check) ["d" "value"] [(:relation (meta check)) (:column column)])]
-    {:sql (:sql check) :type (:type column) :column col
+    {:sql (:sql check) :type (:type column) :column col :number (= :number (kind column))
      :from (str (quoted relation) "(" (quoted col) " " (:type column) ")") :values values}))
 
 (defn- shown [v]
-  (let [s (binding [*print-namespace-maps* false] (pr-str v))]
+  (let [s (if (instance? java.time.temporal.Temporal v) (str v) (binding [*print-namespace-maps* false] (pr-str v)))]
     (if (< 80 (count s)) (str (subs s 0 40) "... (" (count s) " characters)") s)))
 
 (defn- shown-all [vs] (str/join ", " (map shown vs)))
@@ -210,25 +248,30 @@
 (defn- unverified [column checks reason data]
   (finding column checks (assoc data :reason reason)
            (case reason
-             :no-check "no CHECK is on the column: one was dropped or renamed away, or the schema alone holds the rule"
+             :no-check "no CHECK is on the column: one was dropped, or the schema alone holds the rule"
              :multi-column (str (names checks) " reads other columns too, which no schema of one column is compared with; a list of choices in it can be a CHECK of its own")
              :system-column (str (names checks) " reads a system column")
              :not-enforced (str (names checks) " is NOT ENFORCED: PostgreSQL holds no row to it")
              :array (str (names checks) " is on an array: give values to try, {:schema ... :values [...]}")
+             :array-element (str (names checks) " is of the domain of the array's elements, which no schema is compared with: declare no schema for the column")
+             :values-needed (str (:why data) ": give values to try, {:schema ... :values [...]}")
              :no-candidates (str "of the values tried, none that " (names checks) " " (:missing data) ": give some, {:schema ... :values [...]}")
              :errored (str (names checks) " raises for " (shown-all (:values data)) ": " (:error data)))))
 
 (defn- compare-column
   "{:drift :unverified} of declared column k: checks its CHECKs over it alone, tried its candidates,
    verdicts what PostgreSQL says of each, for each CHECK."
-  [k {:keys [narrower?]} checks tried verdicts]
-  (let [where (fn [f & said] (for [cs (apply map vector tried said) :when (apply f cs)] (:value (first cs))))
+  [k {:keys [narrower? untried]} checks others tried verdicts]
+  (let [where (fn [f & said] (for [cs (apply map vector tried said) :when (and (not (:aside (first cs))) (apply f cs))] (:value (first cs))))
         by-check
         (for [[check said] (map vector checks verdicts)
               :let [refused (where #(and (:takes %1) (false? %2)) said)
-                    raised (for [[c v] (map vector tried said) :when (and (:takes c) (map? v))] [(:value c) (:error v)])
+                    raised (or (seq (for [[c v] (map vector tried said) :when (and (:takes c) (:error v))] [(:value c) (:error v)]))
+                               ;; a type that reads none of them (one the user may not use)
+                               (when (every? :type (map second (remove (comp nil? :sent first) (map vector tried said))))
+                                 (for [[c v] (map vector tried said) :when (:type v)] [(:value c) (:type v)])))
                     both-take (seq (where #(and (:takes %1) (true? %2)) said))
-                    both-refuse (seq (where #(and (not (:takes %1)) (false? %2)) said))]]
+                    both-refuse (some (fn [[c v]] (and (or (:aside c) (not (:takes c))) (false? v))) (map vector tried said))]]
           {:check check :raised raised
            :drift (when (seq refused)
                     (finding k [check] {:refused-by :check :values (vec refused)}
@@ -238,12 +281,15 @@
         beyond (when-not narrower? (seq (apply where (fn [c & vs] (and (not (:takes c)) (every? true? vs))) verdicts)))]
     {:drift (cond-> (into [] (keep :drift) by-check)
               beyond (conj (finding k checks {:refused-by :schema :values (vec beyond)}
-                                    (str (names checks) " takes " (shown-all beyond) ", which the schema refuses, so a row may hold what does not validate:"
+                                    (str (names checks) " takes " (shown-all beyond) ", which the schema refuses, so a row may hold what does not validate"
+                                         (when (seq others) (str " (unless " (names others) ", which reads other columns too, refuses them)")) ":"
                                          " change the one that is wrong, or declare {:schema ... :narrower? true}"))))
      :unverified (vec (for [{:keys [check raised drift missing]} by-check
                             :let [u (cond (seq raised) (unverified k [check] :errored {:values (mapv first raised) :error (second (first raised))})
                                           ;; values only one takes compare the two too
-                                          (and missing (not drift) (not beyond)) (unverified k [check] :no-candidates {:missing missing}))]
+                                          (or drift beyond) nil
+                                          untried (unverified k [check] :values-needed {:why untried})
+                                          missing (unverified k [check] :no-candidates {:missing missing}))]
                             :when u]
                         u))}))
 
@@ -283,7 +329,9 @@
                           untriable? #(or (contains? (:elements (meta %)) k) (and (= :array kind) (empty? (:values d))))
                           [arrays judged] ((juxt filter remove) untriable? alone)
                           ;; a document's schema names its keys, which no CHECK does
-                          d (cond-> d (= :document kind) (assoc :narrower? true))]]
+                          d (cond-> d
+                              (= :document kind) (assoc :narrower? true)
+                              (empty? (:values d)) (assoc :untried (untried kind (:schema d) (map :sql judged))))]]
                 {:k k :d d :kind kind :arrays arrays :judged judged :others others
                  :tried (when (seq judged) (candidates column d (map :sql judged)))})
         tries (for [{:keys [k judged tried]} plans, c judged] (try-of c (columns k) (map :sent tried)))
@@ -295,12 +343,12 @@
                           reason #(or (:why (meta %)) :not-enforced)
                           aside (if (seq judged) (filter #(= :system-column (reason %)) others) others)]
                       (recur more rest
-                             (conj out (cond-> (if (seq judged) (compare-column k d judged tried mine) {})
-                                         true (update :unverified into (concat (for [c arrays] (unverified k [c] :array {}))
+                             (conj out (cond-> (if (seq judged) (compare-column k d judged (filter #(= :multi-column (:why (meta %))) others) tried mine) {})
+                                         true (update :unverified into (concat (for [c arrays] (unverified k [c] (if (contains? (:elements (meta c)) k) :array-element :array) {}))
                                                                                (for [c aside] (unverified k [c] (reason c) {}))))
                                          (and (empty? (on k)) (= :document kind)) (assoc :documents [k])
                                          (and (empty? (on k)) (not= :document kind)) (update :unverified conj (unverified k [] :no-check {}))))))))
-        covered? #(and (alone? %) (seq (:columns %)) (every? declarations (:columns %)))]
+        covered? #(and (alone? %) (seq (:columns %)) (every? declarations (or (seq (:written (meta %))) (:columns %))))]
     {:drift (into [] (mapcat :drift) results)
      :unverified (into [] (mapcat :unverified) results)
      :undeclared (vec (for [c (own checks) :when (not (covered? c))]

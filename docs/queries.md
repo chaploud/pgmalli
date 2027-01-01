@@ -731,7 +731,8 @@ PostgreSQL reads it through the type's input.
   one of another class than the column is read as (a `Long` to a `numeric` column) is one once
   converted. A value pgmalli does not convert (an `Instant`, a `PGobject`) is not held to it. So
   is a literal equal to the column itself (`=`, `<>`, `IN`, `IS DISTINCT FROM`, each element of
-  `[:any [:array [...]]]`), which matches no row of the shape: a misspelt choice. To look for a
+  `[:any [:array [...]]]`), which matches no row of the shape: a misspelt choice; not of a
+  `character(n)` or `citext` column, whose `=` takes other texts as equal. To look for a
   row outside the shape, cast the literal, `[:= :status [:cast "old" :text]]`. An argument
   compared with the column is of the database's type, but with a json or jsonb column, whose
   shape it is held to.

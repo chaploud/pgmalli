@@ -27,6 +27,7 @@ A column you gave a [shape](README.md#column-shapes):
   `:enum-literal`, or a `:literal-type` with `:shape`. Cast a literal meant to be outside it,
   `[:= :status [:cast "old" :text]]`.
 * A `[:maybe ...]` shape of a NOT NULL column takes no nil.
+* `mg/generate` of a row generates a date or a `real` within the bounds of its shape.
 
 The generated file needs no regenerating.
 

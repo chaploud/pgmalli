@@ -60,7 +60,8 @@
                           :app.t/n [:int {:min 0}]
                           :app.t/r [:and decimal? [:>= 0] [:<= 1]]
                           :app.t/name [:string {:min 2 :max 10}]
-                          :app.t/day [:fn #(not (.isBefore ^java.time.LocalDate % (java.time.LocalDate/of 2020 1 1)))]})))))
+                          :app.t/day {:schema [:fn #(not (.isBefore ^java.time.LocalDate % (java.time.LocalDate/of 2020 1 1)))]
+                                       :values [(java.time.LocalDate/of 2019 12 31) (java.time.LocalDate/of 2020 1 1)]}})))))
 
 (deftest what-either-side-alone-takes-is-drift
   (with-db
@@ -125,7 +126,7 @@
               CREATE TABLE t (other pos NOT NULL, d small_pos CONSTRAINT even CHECK (d % 2 = 0), ds pos[]);")
     (is (= [[:app.t/d :check [0] ["pos_min"]] [:app.t/d :check [100] ["pos_max"]] [:app.t/d :check [1 99 3] ["even"]]]
            (found {:app.t/d {:schema [:int {:min 0 :max 100}] :narrower? true}})))
-    (is (= [[:app.t/ds :array ["pos_min"]]] (reasons (drift {:app.t/ds [:vector pos-int?]}))))))
+    (is (= [[:app.t/ds :array-element ["pos_min"]]] (reasons (drift {:app.t/ds [:vector pos-int?]}))))))
 
 (deftest null-is-the-columns-to-say
   (with-db
@@ -159,7 +160,7 @@
 (deftest a-schema-nothing-tells-apart-is-unverified
   (with-db
     (schema! "CREATE TABLE t (code text CONSTRAINT code CHECK (code ~ '^[A-Z]{3}$'), tags text[] CONSTRAINT tags CHECK (cardinality(tags) < 3), at timestamptz CONSTRAINT at CHECK (at > '2020-01-01'), x integer CONSTRAINT x CHECK (x <> 77), sys integer CONSTRAINT sys CHECK (sys > 0 AND tableoid > 0));")
-    (is (= [[:app.t/at :no-candidates ["at"]] [:app.t/code :no-candidates ["code"]] [:app.t/sys :system-column ["sys"]] [:app.t/tags :array ["tags"]]]
+    (is (= [[:app.t/at :no-candidates ["at"]] [:app.t/code :values-needed ["code"]] [:app.t/sys :system-column ["sys"]] [:app.t/tags :array ["tags"]]]
            (reasons (drift {:app.t/code {:schema [:re #"^[A-Z]{3}$"] :narrower? true} :app.t/tags [:vector :string] :app.t/at inst? :app.t/sys [:int {:min 1}]}))))
     (testing "values of its own"
       (is (= {:drift [] :unverified []}
@@ -237,3 +238,67 @@
       (let [ds {:app.t/s [:enum "a" "b\\" "c?"]}]
         (is (= (drift ds) (checks/drift {:db {:datasource (db/datasource)} :schemas ["app"]} ds)))
         (is (= 2 (count (:drift (drift ds)))))))))
+
+(deftest a-schema-of-a-regex-or-a-function-needs-values
+  (with-db
+    (schema! "CREATE TABLE t (code text CHECK (code ~ '^[a-z]+$'), long text CHECK (char_length(long) <= 200000));")
+    (let [re [:re "^[a-z]{1,3}$"]]
+      (is (= [[:app.t/code :values-needed ["t_code_check"]]] (reasons (drift {:app.t/code re}))))
+      (is (= [[:app.t/code :schema ["abcd"] ["t_code_check"]]] (found {:app.t/code {:schema re :values ["abc" "abcd"]}})))
+      (is (= [] (reasons (drift {:app.t/code {:schema [:re "^[a-z]+$"] :values ["abc" "a_b"]}}))))
+      (is (= [[:app.t/long :values-needed ["t_long_check"]]] (reasons (drift {:app.t/long [:string {:max 500000}]})))))))
+
+(deftest a-number-the-column-rounds-is-no-drift-of-the-schema
+  (with-db
+    (schema! "CREATE TABLE t (n numeric(10) CHECK (n BETWEEN 1 AND 5), m numeric(5,2) CHECK (m >= 0.005));")
+    (is (= [] (found {:app.t/n [:int {:min 1 :max 5}]})))
+    (is (= [[:app.t/n :check [6] ["t_n_check"]]] (found {:app.t/n [:int {:min 1 :max 6}]})))
+    (is (= [[:app.t/n :schema [5M] ["t_n_check"]]] (found {:app.t/n [:int {:min 1 :max 4}]})))))
+
+(deftest each-key-of-a-document-is-tried
+  (with-db
+    (schema! "CREATE TABLE t (d jsonb CHECK (d ? 'kind' AND d->>'kind' IN ('a', 'b')), e jsonb CHECK (e ? 'n' AND (e->>'n')::int BETWEEN 1 AND 5));")
+    (is (= [[:app.t/d :check [{:kind :zzz}] ["t_d_check"]]] (found {:app.t/d [:map [:kind [:enum :a :b :zzz]]]})))
+    (is (= [[:app.t/e :check [{:n 9} {:n 8}] ["t_e_check"]]] (found {:app.t/e [:map [:n [:int {:min 1 :max 9}]]]})))
+    (is (= [] (found {:app.t/d [:map [:kind [:enum :a :b]]]})))))
+
+(deftest a-domains-check-is-declared-by-the-tables-columns
+  (with-db
+    (schema! "CREATE DOMAIN pos AS integer CONSTRAINT k CHECK (VALUE > 0);
+              CREATE TABLE t (n pos) PARTITION BY LIST (n); CREATE TABLE t1 PARTITION OF t FOR VALUES IN (1);
+              CREATE VIEW v AS SELECT n FROM t;")
+    (is (= agreed (drift {:app.t/n [:int {:min 1}]})))
+    (exec-sql! "SET search_path TO app; CREATE TABLE u (n pos, ns pos[]);")
+    (is (= [["k" :undeclared]] (map (juxt :constraint :reason) (:undeclared (drift {:app.t/n [:int {:min 1}]})))))
+    (is (= [[:app.u/ns :array-element ["k"]]] (reasons (drift {:app.u/ns {:schema [:vector pos-int?] :values [[1] [0]]}}))))))
+
+(deftest a-check-of-not-null-is-told-by-null
+  (with-db
+    (schema! "CREATE TABLE t (n integer CONSTRAINT nn CHECK (n IS NOT NULL) CONSTRAINT pos CHECK (n > 0), m integer NOT NULL CHECK (m > 0));")
+    (is (= agreed (drift {:app.t/n [:int {:min 1}] :app.t/m [:maybe [:int {:min 1}]]})))
+    (is (= [[:app.t/n :check [nil] ["nn"]]] (found {:app.t/n [:maybe [:int {:min 1}]]})))))
+
+(deftest what-postgresql-or-a-function-of-the-schema-raises-stops-nothing
+  (with-db
+    (schema! "CREATE FUNCTION sure(integer) RETURNS boolean LANGUAGE plpgsql AS $$BEGIN ASSERT $1 > 0, 'must be positive'; RETURN true; END$$;
+              CREATE TABLE t (n integer CHECK (app.sure(n)), \"a'b\" text CHECK (\"a'b\" IN ('x', 'y')), s text CHECK (s IN ('a', 'b\\c')), u uuid CHECK (u IS NOT NULL));")
+    (is (= [[:app.t/n :errored ["t_n_check"]]] (reasons (drift {:app.t/n :int}))))
+    (is (= [[(keyword "app.t" "a'b") :schema ["y"] ["t_a'b_check"]]] (found {(keyword "app.t" "a'b") [:enum "x"]})))
+    (is (= [[:app.t/s :schema ["b\\c"] ["t_s_check"]]] (found {:app.t/s {:schema [:enum "a"] :values ["a\u0000b"]}})))
+    (let [[u] (:unverified (drift {:app.t/u {:schema :string :values ["nonsense"]}}))]
+      (is (= :errored (:reason u)))
+      (is (str/includes? (:message u) "invalid input syntax for type uuid")))))
+
+(deftest a-partition-of-a-parent-not-read-has-its-own-checks
+  (with-db
+    (schema! "DROP SCHEMA IF EXISTS app_parent CASCADE; CREATE SCHEMA app_parent;
+              CREATE TABLE app_parent.p (k integer CONSTRAINT p_k CHECK (k > 0)) PARTITION BY LIST (k);
+              CREATE TABLE app.p1 PARTITION OF app_parent.p FOR VALUES IN (1);")
+    (is (= ["p_k"] (map :constraint (checks/constraints (config)))))))
+
+(deftest a-message-says-a-date-and-the-checks-not-compared
+  (with-db
+    (schema! "CREATE TABLE t (day date CHECK (day >= '2020-01-01'), a integer CHECK (a >= 0), b integer, CONSTRAINT hi CHECK (a <= 10 OR b > 0));")
+    (let [says (fn [d] (str/join (map :message (:drift (drift d)))))]
+      (is (str/includes? (says {:app.t/day :time/local-date}) "takes 1970-01-01, "))
+      (is (str/includes? (says {:app.t/a [:int {:min 0 :max 10}]}) "(unless hi, which reads other columns too, refuses them)")))))

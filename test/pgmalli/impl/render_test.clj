@@ -234,6 +234,8 @@
 
 (defn- shaped [rendered shapes] (#'pgmalli.impl.registry/shaped (:registry rendered) shapes))
 
+(defn- unshaped "s without the schema of the database's it narrows." [s] (if (shape/maybe? s) [:maybe (unshaped (last s))] (shape/without-prop s :pg/shape-of)))
+
 (deftest a-shape-keyed-by-column
   (let [registry (shaped (r/rendered (p/facts {:name "public" :types {"mood" {:kind "ENUM" :enum_values ["a" "b"]}}
                                                             :tables {"jobs" {:columns [{:name "input" :position 1 :data_type "jsonb" :is_nullable false}
@@ -248,7 +250,7 @@
                                                    :public.jobs/m [:enum "a"]
                                                    :public.jobs/ip :string
                                                    :public.jobs/g :string})
-        column (fn [k] (some #(when (= k (first %)) (last %)) (drop 2 (:pg.public/jobs registry))))]
+        column (fn [k] (some #(when (= k (first %)) (unshaped (last %))) (drop 2 (:pg.public/jobs registry))))]
     (is (= [:map {:pg/type "jsonb"} [:prompt :string]] (column :input)) "the shape is the column's value, its type kept")
     (is (= [:maybe [:any {:pg/type "jsonb"}]] (column :meta)) "another column of the type is as generated")
     (is (= [:int {:min 1 :pg/type "integer"}] (column :n)) "the shape's own bounds are kept")
@@ -313,7 +315,7 @@
                                                                        {:name "c" :position 2 :data_type "text" :is_nullable false}]
                                                              :constraints {}}}}))
                          {:public.t/b :my.app/code :public.t/c :time/instant})
-        column (fn [k] (some #(when (= k (first %)) (last %)) (drop 2 (:pg.public/t registry))))]
+        column (fn [k] (some #(when (= k (first %)) (unshaped (last %))) (drop 2 (:pg.public/t registry))))]
     (is (= [:ref {:pg/type "text"} :my.app/code] (column :b)) "[k {...}] of a name is no schema malli builds")
     (is (= [:time/instant {:pg/type "text"}] (column :c)) "a type of malli's or pgmalli's own takes properties as it is")))
 

@@ -4011,7 +4011,10 @@
                                   [:v [:string {:pg/type "text"}]]
                                   [:r [:double {:pg/type "real"}]]
                                   [:a [:vector {:pg/type "integer[]"} [:maybe :pg/integer]]]
-                                  [:m [:ref {:pg/type "mood"} :pg.s/mood]]]}
+                                  [:m [:ref {:pg/type "mood"} :pg.s/mood]]
+                                  [:nn ['decimal? {:pg/type "numeric" :pg/precision 4 :pg/scale 2}]]
+                                  [:ci [:string {:pg/type "citext"}]]
+                                  [:da [:time/local-date {:pg/type "date"}]]]}
               :functions {} :operators {} :sequences {} :unrendered [] :diagnostics []}
         app {:app/one-two [:enum 1 2] :app/word [:enum "a" "b"] :app/deep [:ref :app/one-two]}
         reg (fn [shapes] (mr/composite-registry app (pgmalli/registry data {:shapes shapes})))
@@ -4091,11 +4094,46 @@
         (is (= [[:enum-literal [1 2]]] (map (juxt :kind :allowed) (:problems (analyze {:s.t/i shape} q)))) (pr-str shape q))
         (is (= [] (:problems (analyze {:s.t/i shape} (walk/postwalk-replace {7 2} q))))))
       (let [ps (:problems (analyze {:s.t/i [:int {:min 0}]} {:select [:id] :from [:t] :where [:= :i -1]}))]
-        (is (= [[:literal-type -1 [:int {:min 0 :pg/type "integer"}]]] (map (juxt :kind :value :shape) ps)))
+        (is (= [[:literal-type -1 [:int {:min 0}]]] (map (juxt :kind :value :shape) ps)))
         (is (= "-1 is no value of i, whose shape (:shapes) is [:int {:min 0}]; write one it takes" (first (h/humanize ps)))))
       (is (= [] (:problems (analyze {:s.t/n [:enum 1M 2M]} {:update :t :set {:n 1}})))))
+    (testing "an enum type's column of a shape, in strings or keywords, takes its labels"
+      (let [o (assoc o :format {}) data (update-in data [:registry :pg.s/t] conj [:ms [:vector {:pg/type "mood[]"} [:ref :pg.s/mood]]])
+            taken (fn [shapes column vs] (let [r (mr/composite-registry app (pgmalli/registry data {:shapes shapes}))
+                                               x (get-in (h/analyze r {:update :t :set {column :?x}} o) [:args :x])]
+                                           (filter #(m/validate x % {:registry r}) vs)))]
+        (doseq [shape [[:enum "ok"] [:enum :ok]]]
+          (is (= [:ok] (taken {:s.t/m shape} :m [:ok :sad])) (pr-str shape))
+          (is (= [["ok"]] (taken {:s.t/ms [:vector shape]} :ms [["ok"] ["sad"]])) (pr-str shape))
+          (is (= [[] [:enum-literal]] (for [l [:ok :sad]] (map :kind (:problems (analyze {:s.t/m shape} {:update :t :set {:m [:lift l]}}))))) (pr-str shape)))
+        (is (= [] (:problems (analyze {:s.t/v [:enum :a :b]} {:update :t :set {:v [:lift :a]}}))))))
+    (testing "a literal a type compares otherwise than = of Clojure is not held where compared; a real is as the column holds it"
+      (is (= [] (:problems (analyze {:s.t/ci [:enum "a"]} {:select [:id] :from [:t] :where [:= :ci "A"]}))))
+      (is (= [false true] (map #(second (takes? {:s.t/r [:double {:max 0.1}]} :r %)) [0.1M 0M])) "(double 0.1f) is above 0.1"))
+    (testing "rows computed or of another table are of no shape"
+      (let [q {:with-recursive [[:c {:union-all [{:select [:i] :from [:t]} {:select [[[:+ :i 1] :i]] :from [:c] :where [:< :i 10]}]}]]
+               :select [:i] :from [:c] :where [:= :i 7]}
+            {:keys [row problems]} (analyze {:s.t/i [:enum 1 2]} q)]
+        (is (= [] problems))
+        (is (= :int (shape/head (shape/non-null (last (second row)))))))
+      (let [r (pgmalli/registry (assoc-in data [:registry :pg.s/t2] [:map {:pg/table "s.t2"} [:v [:string {:pg/type "text"}]]]) {:shapes {:s.t/v [:enum "a"]}})]
+        (is (= [] (:problems (h/analyze r {:select [:v] :from [:t] :full-join [:t2 [:using :v]] :where [:= :v "zz"]} o))))))
+    (testing "an argument held to a shape is described by it"
+      (is (= "text: a | b" (pgmalli/describe (reg {}) (get-in (analyze {:s.t/v [:enum "a" "b"]} {:update :t :set {:v :?x}}) [:args :x])))))
     (testing "generated rows are of the shape"
-      (doseq [shapes [{:s.t/i [:enum 1 2]} {:s.t/i :app/one-two} {:s.t/i [:>= 1]} {:s.t/i [:int {:min 0}]} {:s.t/v [:enum "a" "b"]} {:s.t/a [:vector {:min 1} [:int {:min 0 :max 9}]]} {:s.t/r [:double {:min 0 :max 9}]}]
-              :let [r (reg shapes) s (h/set-schema r :t o)]
-              seed (range 20)]
-        (is (m/validate s (mg/generate s {:registry r :seed seed}) {:registry r}) (pr-str shapes))))))
+      (doseq [[column shapes] {:i [[:enum 1 2] :app/one-two [:>= 1] [:int {:min 0}] [:and [:>= 1] [:<= 20]] :any [:not= 3] [:or [:= 1] [:= 7]] [:and [:or [:= 3] [:= 4]] [:> 3]]]
+                               :n ['decimal? [:and 'decimal? [:>= 0]] [:and [:>= 0M] [:<= 100M]] [:enum 1M 2.5M]]
+                               :nn [[:and 'decimal? [:>= 0]] [:>= 0]]
+                               :r [[:double {:min 0 :max 9}] [:double {:min 0.1 :max 0.2}] [:fn #(>= % 0)] [:enum 0.5]]
+                               :v [[:enum "a" "b"] [:enum :a :b] [:not= ""] [:and :string [:fn #(< (count %) 9)]]]
+                               :a [[:vector {:min 1} [:int {:min 0 :max 9}]] [:fn seq]]
+                               :m [[:enum "ok"] [:enum :ok]]
+                               :da (let [d #(java.time.LocalDate/parse %)] [[:time/local-date {:min (d "2030-01-01")}] [:time/local-date {:max (d "2020-01-01")}] [:time/local-date {:min (d "2026-01-01") :max (d "2026-01-02")}]])}
+              shape shapes, format [{} {:inline true}]
+              :let [o (assoc o :format format)
+                    data (update-in data [:registry :pg.s/t] (fn [t] [:map (second t) (first (filter #(and (vector? %) (= column (first %))) t))]))
+                    r (mr/composite-registry app (pgmalli/registry data {:shapes {(keyword "s.t" (name column)) shape}}))
+                    s (h/set-schema r :t o)]
+              :when (not (and (#{:a :da} column) (:inline format))) ; :inline writes no literal of an array or a date
+              seed (range 15)]
+        (is (m/validate s (mg/generate s {:registry r :seed seed}) {:registry r}) (pr-str column shape format))))))

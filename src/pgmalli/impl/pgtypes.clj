@@ -221,7 +221,7 @@
   "Value v as a column of type t (\"x[]\" an array) holds it once written, in the class the one
    reading reads: a keyword its text, a number the type's; v itself where pgmalli does not tell."
   [t v]
-  (cond (and (types/element t) (or (sequential? v) (some-> v class .isArray))) (mapv #(column-value (if (sequential? %) t (types/element t)) %) v)
+  (cond (or (sequential? v) (and (types/element t) (some-> v class .isArray))) (mapv #(column-value (if (sequential? %) t (or (types/element t) t)) %) v)
         (keyword? v) (accept/sent-text v)
         (and (char? v) (accept/string-type? t)) (str v)
         (not (number? v)) v
@@ -236,24 +236,29 @@
                                           (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))
                                      v))
         (= "numeric" t) (bigdec v)
+        (types/single-precision? t) (double (float v))
         (accept/number-type? t) (double v)
         :else v))
 
+(defn- as-keywords [x]
+  (cond (string? x) (keyword x) (sequential? x) (mapv as-keywords x) :else x))
+
 (def ^:private written-as-schema
-  "[:pg/written-as {:pg/type t} own s]: a value s takes as a column of type t holds it
-   (column-value), or as it is; one that is then no value of own, the column's own schema (an
-   Instant, a string its input reads), passes: pgmalli tells not what the column holds. Each
-   innermost row of a multi-dimensional array is taken as an array."
+  "[:pg/written-as {:pg/type t} own s]: a value s takes as it is, or as a column of type t holds it
+   (column-value), a text as its keyword too, which one or the other an enum's labels are; one that
+   is then no value of own, the column's own schema (an Instant, a string its input reads), passes:
+   pgmalli tells not what the column holds. Each innermost row of a multi-dimensional array is taken
+   as an array."
   (m/-simple-schema
    {:type :pg/written-as
     :compile (fn [{t :pg/type} [own s] options]
                (let [own? (m/validator own options)
                      valid? (m/validator s options)
-                     holds? (fn holds? [x] (if (and (types/element t) (sequential? x) (some sequential? x))
+                     holds? (fn holds? [x] (if (and (sequential? x) (some sequential? x))
                                              (every? holds? (remove nil? x))
-                                             (or (not (own? x)) (valid? x))))]
+                                             (or (not (own? x)) (valid? x) (valid? (as-keywords x)))))]
                  {:pred (fn [v] (or (valid? v) (holds? (column-value t v))))
-                  :type-properties {:error/message (str "should be a value the column takes: " (pr-str (m/form s options)))}
+                  :type-properties {:error/message (str "should be a value of the column's shape, " (pr-str (m/form s options)))}
                   :min 2 :max 2}))}))
 
 (def ^:private whole-schema
