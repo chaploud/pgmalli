@@ -251,11 +251,16 @@
 
 (defn- quoted [s] (str "\"" (str/replace s "\"" "\"\"") "\""))
 
+(defn- named
+  "[relation column], the names a CHECK's text has for its table and a column of it."
+  [check column]
+  (if (:domain check) ["d" "value"] [(:relation (meta check)) (:column column)]))
+
 (defn- try-of
   "A CHECK over one column as judge.sql reads it: a FROM of that column alone, by the names the
    CHECK's text has for it."
   [check column values]
-  (let [[relation col] (if (:domain check) ["d" "value"] [(:relation (meta check)) (:column column)])]
+  (let [[relation col] (named check column)]
     {:sql (:sql check) :type (:type column) :column col :read-as (case (kind column) :number "number" :text "string" nil)
      :from (str (quoted relation) "(" (quoted col) " " (:type column) ")") :values values}))
 
@@ -275,7 +280,10 @@
   (finding column checks (assoc data :reason reason)
            (case reason
              :no-check "no CHECK is on the column: one was dropped, or the schema alone holds the rule"
-             :multi-column (str (names checks) " reads other columns too, which no schema of one column is compared with; a list of choices in it can be a CHECK of its own")
+             :multi-column (if-let [refused (:values data)]
+                             (str "the schema takes " (shown-all refused) ", which " (names checks) " refuses with every value tried of its other columns:"
+                                  " change the one that is wrong, or declare those columns with values it passes with, {:schema ... :values [...]}")
+                             (str (names checks) " reads other columns too, which no schema of one column is compared with; a list of choices in it can be a CHECK of its own"))
              :system-column (str (names checks) " reads a system column")
              :not-enforced (str (names checks) " is NOT ENFORCED: PostgreSQL holds no row to it")
              :array (str (names checks) " is on an array: give values to try, {:schema ... :values [...]}")
@@ -330,6 +338,97 @@
                             :when u]
                         u))}))
 
+;;; what the CHECKs no declaration is for refuse
+
+(def ^:private most-combinations
+  "The most rows of 100 bytes one CHECK is asked of, fewer of longer ones: PostgreSQL judges so many
+   in a second or two. Past it the CHECK's columns are :unknown."
+  1000000)
+
+(defn- wide
+  "Values far apart, so that a row of starts < ends passes with one of them. Refused, one says nothing
+   of its column alone in a CHECK of several, so it is told there only where the CHECK's text has it or
+   a number beside it. None is at an integer's range, which a sum of two would leave."
+  [kind]
+  (case kind
+    :integer [10000 -10000 500000000 -500000000]
+    :number [2M 3M 1000000000M -2M -3M -1000000000M]
+    :date (map #(java.time.LocalDate/of (int %) 1 1) [1800 1900 2100 2200])
+    :text ["zy" "zz"]
+    :other ["1800-01-01" "1900-01-01" "2100-01-01" "2200-01-01" "00:00" "00:01" "23:58" "23:59" "-200 years" "-100 years" "100 years" "200 years"
+            "00000000-0000-0000-0000-000000000000" "00000000-0000-0000-0000-000000000001" "ffffffff-ffff-ffff-ffff-fffffffffffe" "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+    :array [[] [1 1] [1 1 1]]
+    []))
+
+(defn- of-any-type
+  "Values for a column of a type pgmalli proposes none of: texts one type or another reads, which
+   PostgreSQL tells, and arrays of one."
+  [kind sql]
+  (case kind
+    :other (concat ["1970-01-01" "2000-01-01" "55555555-5555-5555-5555-555555555555" "77777777-7777-7777-7777-777777777777" "10:00" "11:00" "127.0.0.1"
+                    "[1,2)" "[2000-01-01,2000-01-02)" "empty" "1"]
+                   (texts-in sql))
+    :array (map vector (concat ["a" 0 1] (texts-in sql) (numbers-in sql)))
+    nil))
+
+(defn- asked
+  "An undeclared check as refusals.sql reads it, with :tried, the candidates of each column; nil for one
+   that holds no row, or is not of columns alone. A domain's is asked of one column, for each of it."
+  [check columns declarations]
+  (let [{:keys [why elements]} (meta check)
+        several? (= :multi-column why)
+        ks (if (:domain check) (take 1 (remove elements (:columns check))) (:columns check))]
+    (when (and (seq ks) (not (:not-enforced check)) (or (nil? why) several?))
+      (let [sql (:sql check)
+            tried (for [k ks
+                        :let [{:keys [not_null name] :as column} (columns k) kind (kind column)
+                              declared (when-not (:domain check) (declarations k))
+                              sents (fn [vs] (set (map #(sent kind %) vs)))
+                              near (sents (concat (texts-in sql) (mapcat around (numbers-in sql))))
+                              aside (if several? (reduce disj (sents (wide kind)) near) #{})
+                              ends (if several? (reduce disj (sents (integer-types name)) near) #{})
+                              d {:schema (:schema declared (m/schema :any)) :values (concat (of-any-type kind sql) (:values declared) (wide kind))}]]
+                    (for [{:keys [sent takes] :as c} (candidates column d [sql])
+                          :when (not (or (and not_null (nil? sent)) (ends sent)))]
+                      (assoc c :told (and takes (not (aside sent))))))]
+        {:check check :ks ks :several? several? :tried tried :sql sql
+         :relation (first (named check (columns (first ks))))
+         :columns (for [[k cs] (map vector ks tried)]
+                    {:name (second (named check (columns k))) :type (:type (columns k)) :values (map :sent cs)})}))))
+
+(defn- refusals
+  "{:refuses {column [value ...]} :unknown {column why}} of an asked check, by PostgreSQL's verdict on it,
+   of the columns not declared; what it refuses of a declared one its schema takes, in the metadata."
+  [{:keys [check ks several? tried]} {:keys [error many typed passed]} declarations]
+  (let [columns (map (fn [k cs typed passed]
+                       (let [cs (vec cs) none? (fn [is] (not-any? #(some? (:sent (cs %))) is)) refused (map cs (remove (set passed) typed))]
+                         {:k k :refused (mapv :value (filter :told refused)) :all? (empty? refused) :unread? (none? typed) :stuck? (none? passed)}))
+                     ks tried (or typed (repeat nil)) (or passed (repeat nil)))
+        unread (some #(when (:unread? %) (:k %)) columns)
+        why (fn [{:keys [k refused stuck? all?]}]
+              (let [other (some #(when (and (:stuck? %) (not= k (:k %))) (:k %)) columns)]
+                (cond error (str "it raises: " error)
+                      many (str many " combinations of values are too many to try")
+                      unread (str "the type of " unread " reads no value tried")
+                      stuck? "it takes no value tried, but NULL where it does"
+                      (and all? (not several?)) "it refuses no value tried"
+                      (and other (seq refused)) (str "it takes no value tried of " other ", which may be all that refuses " (shown-all refused)))))
+        told (for [c columns, k (if (:domain check) (remove declarations (:columns check)) [(:k c)])] [k (why c) (:refused c)])
+        {declared true undeclared false} (group-by #(contains? declarations (first %)) told)
+        refuses #(into {} (for [[k why refused] % :when (and (not why) (seq refused))] [k refused]))]
+    (with-meta {:refuses (refuses undeclared) :unknown (into {} (for [[k why] undeclared :when why] [k why]))}
+      {:declared (refuses declared)})))
+
+(defn- limits
+  "{check {:refuses :unknown}} of the undeclared checks that hold rows and are of columns alone."
+  [db checks columns declarations]
+  (let [asks (keep #(asked % columns declarations) checks)
+        verdicts (when (seq asks)
+                   (run-sql db "refusals.sql" {:most most-combinations :checks (map #(select-keys % [:relation :sql :columns]) asks)}))]
+    (into (into {} (for [c checks :when (and (:domain c) (every? (:elements (meta c)) (:columns c)))]
+                     [c {:refuses {} :unknown (zipmap (remove declarations (:columns c)) (repeat "it is of the domain of the array's elements, of which no value is tried"))}]))
+          (map (fn [a verdict] [(:check a) (refusals a verdict declarations)]) asks verdicts))))
+
 ;;; declarations
 
 (def ^:private declaration
@@ -362,6 +461,10 @@
         declarations (declared declarations columns (:schemas config) opts)
         alone? #(and (nil? (:why (meta %))) (not (:not-enforced %)))
         on (fn [k] (filter #(some #{k} (:columns %)) checks))
+        covered? #(and (alone? %) (seq (:columns %)) (every? declarations (or (seq (:written (meta %))) (:columns %))))
+        undeclared (remove covered? (own checks))
+        limits (limits (:db config) undeclared columns declarations)
+        refused (fn [c k] (get (:declared (meta (limits c))) k))
         plans (for [[k d] (sort-by (comp str key) declarations)
                     :let [column (columns k) kind (kind column)
                           [alone others] ((juxt filter remove) alone? (on k))
@@ -380,16 +483,16 @@
                     out
                     (let [[mine rest] (split-at (count judged) verdicts)
                           reason #(or (:why (meta %)) :not-enforced)
-                          aside (if (seq judged) (filter #(= :system-column (reason %)) others) others)]
+                          aside (if (seq judged) (filter #(or (= :system-column (reason %)) (refused % k)) others) others)]
                       (recur more rest
                              (conj out (cond-> (if (seq judged) (compare-column k d judged (filter #(= :multi-column (:why (meta %))) others) tried mine) {})
                                          true (update :unverified into (concat (for [c arrays] (unverified k [c] (if (contains? (:elements (meta c)) k) :array-element :array) {}))
-                                                                               (for [c aside] (unverified k [c] (reason c) {}))))
+                                                                               (for [c aside :let [values (refused c k)]] (unverified k [c] (reason c) (if values {:values values} {})))))
                                          (and (empty? (on k)) (= :document kind)) (assoc :documents [k])
-                                         (and (empty? (on k)) (not= :document kind)) (update :unverified conj (unverified k [] :no-check {}))))))))
-        covered? #(and (alone? %) (seq (:columns %)) (every? declarations (or (seq (:written (meta %))) (:columns %))))]
+                                         (and (empty? (on k)) (not= :document kind)) (update :unverified conj (unverified k [] :no-check {}))))))))]
     {:drift (into [] (mapcat :drift) results)
      :unverified (into [] (mapcat :unverified) results)
-     :undeclared (vec (for [c (own checks) :when (not (covered? c))]
-                        (assoc c :reason (cond (:why (meta c)) (:why (meta c)) (:not-enforced c) :not-enforced :else :undeclared))))
+     :undeclared (vec (for [c undeclared]
+                        (merge (assoc c :reason (cond (:why (meta c)) (:why (meta c)) (:not-enforced c) :not-enforced :else :undeclared))
+                               (limits c))))
      :documents (into [] (mapcat :documents) results)}))

@@ -91,7 +91,7 @@ In `deps.edn`'s `:deps`:
 
 <!-- :test-doc-blocks/skip -->
 ```clojure
-io.github.chaploud/pgmalli {:mvn/version "0.4.7"}
+io.github.chaploud/pgmalli {:mvn/version "0.4.8"}
 ```
 
 pgmalli depends on malli, test.check and jsonista (on babashka, cheshire, which it ships). Add HoneySQL for `pgmalli.core` and
@@ -510,7 +510,24 @@ database: it takes the map `generate!` does, and your schemas by column, a `:sha
 ```
 
 The second test is for a project that wants each new CHECK looked at: it fails until the CHECK
-gets a schema or its name is added. With `[:int {:min -1}]` for `likes`, the first says:
+gets a schema or its name is added. To fail only
+for a CHECK that limits a column you declared nothing for, ask what each refuses:
+
+<!-- :test-doc-blocks/skip -->
+```clojure
+(deftest no-limit-goes-undeclared
+  (is (= [] (for [{:keys [constraint refuses unknown]} (:undeclared @compared)
+                  :when (or (seq refuses) (seq unknown))]
+              [constraint (keys refuses) unknown]))))
+;; ["closed_at_matches_status" (:public.users/status) {}]
+```
+
+`:refuses` has, by column, the values tried that the CHECK refuses with every value tried of its
+other columns. `CHECK ((status = 'open' AND closed_at IS NULL) OR (status = 'closed' AND closed_at
+IS NOT NULL))` refuses `"a"` and `""` for `status`, and nothing for `closed_at`; `CHECK (starts <
+ends)` refuses nothing for either. Declare `[:enum :open :closed]` for `status` and it is gone.
+
+In the first test, with `[:int {:min -1}]` for `likes`, the message is:
 
 ```
 :public.posts/likes: the schema takes -1, which posts_likes_check refuses, so a write of it fails: change the one that is wrong
@@ -520,7 +537,7 @@ gets a schema or its name is added. With `[:int {:min -1}]` for `likes`, the fir
 |---|---|
 | `:drift` | values the two judge apart: `:refused-by :check` where the schema takes them, `:refused-by :schema` where the column's type and its CHECKs do |
 | `:unverified` | declared columns no CHECK was compared with, and CHECKs that could not be, with the `:reason` |
-| `:undeclared` | the CHECKs no declaration is for, those of several columns among them |
+| `:undeclared` | the CHECKs no declaration is for, those of several columns among them, with the values each `:refuses` and the columns that are `:unknown`, by column |
 | `:documents` | declared `json` and `jsonb` columns no CHECK reads |
 
 pgmalli never decides what a CHECK means: PostgreSQL evaluates it, in a read-only transaction,
@@ -536,7 +553,15 @@ column's type. That the two agree on the values tried is no proof that they agre
   `{:schema [:re "^[A-Z]{3}$"] :values ["ABC" "ABCD" "abc"]}`.
 - A CHECK of several columns is compared with no schema. A list of choices inside one leaves its
   column `:unverified` (`:multi-column`); make the list a CHECK of its own to compare it. So is a
-  column whose own CHECK takes what its schema refuses and such a CHECK may refuse too.
+  column whose own CHECK takes what its schema refuses and such a CHECK may refuse too, and one
+  whose schema takes what such a CHECK refuses with every value tried of its other columns, as where
+  a migration added a choice to one CHECK of the two.
+- `:unknown` says why the values tried do not tell of a column: none passes (a regex asks for more),
+  a CHECK of the column alone refuses none, the CHECK raises, or its columns are too many to try.
+- No column in `:refuses` or `:unknown` means the values tried showed no limit, not that there is
+  none. And a value is refused where its CHECK asks for what was not tried: `kind <> 'zip' OR code ~
+  '^[0-9]{5}$'`, of two NOT NULL columns, refuses `"zip"` until `code` is declared
+  with a value that passes, `{:schema ... :values ["12345"]}`.
 - A text is tried as the keyword too, as pgmalli sends one: `[:enum :draft]` is for a `text` column.
 - A value the column's type refuses is not compared, and NULL only where your schema takes nil.
 - The functions a CHECK calls run, under the connection's `search_path`.
