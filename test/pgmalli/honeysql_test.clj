@@ -4048,7 +4048,8 @@
             x (get-in (h/analyze r {:update :t :set {:a :?x}} o) [:args :x])]
         (is (= [true false false true false false false] (map #(m/validate x % {:registry r}) [[1] [-1] [] [[1 2] [3 4]] [[1 2] [3 -4]] [1 -1 2] [-1 nil]])))))
     (testing "a number of more digits than memory holds is none to write out"
-      (is (= [] (map :shape (filter :shape (:problems (analyze {:s.t/i [:enum 1 2]} {:select [:id] :from [:t] :where [:= :i 1e999999999M]})))))))
+      (doseq [[n kinds] {1e999999999M [] 1e-999999999M [:enum-literal] 0.4M [:enum-literal] 1.4M []}]
+        (is (= kinds (map :kind (:problems (analyze {:s.t/i [:enum 1 2]} {:select [:id] :from [:t] :where [:= :i n]})))) (str (.scale ^BigDecimal n)))))
     (testing "nothing PostgreSQL compares or computes is refused for the shape"
       (doseq [shape [[:enum "a" "b"] :app/word [:maybe [:enum "a" "b"]]]
               q [{:select [:id] :from [:t] :where [:= :v [:cast "zz" :text]]}

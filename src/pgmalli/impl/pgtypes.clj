@@ -228,11 +228,13 @@
         (and (float? v) (or (Double/isNaN (double v)) (Double/isInfinite (double v)))) (double v)
         ;; as PostgreSQL rounds: a numeric's half away from zero, a double's half to even
         (accept/integer-type? t) (let [d (bigdec (if (float? v) (Math/rint (double v)) v))]
-                                   ;; no long, unwritten in digits (1e999999999M)
-                                   (if (< 19 (- (.precision d) (.scale d)))
-                                     v
-                                     (let [n (bigint (.setScale d 0 java.math.RoundingMode/HALF_UP))]
-                                       (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))))
+                                   ;; its digits before the point, none below 0.1: 1e999999999M and
+                                   ;; 1e-999999999M are not written out
+                                   (condp > (- (.precision d) (.scale d))
+                                     0 0
+                                     20 (let [n (bigint (.setScale d 0 java.math.RoundingMode/HALF_UP))]
+                                          (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))
+                                     v))
         (= "numeric" t) (bigdec v)
         (accept/number-type? t) (double v)
         :else v))
