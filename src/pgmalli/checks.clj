@@ -27,7 +27,7 @@
 
    {:drift      [{:column :refused-by :values :checks :message} ...]
     :unverified [{:column :reason :checks :message} ...]
-    :undeclared [{:table :columns :constraint :sql :reason} ...]
+    :undeclared [{:table :columns :constraint :sql :reason :refuses :unknown} ...]
     :documents  [column ...]}
 
    :drift, :refused-by :check where a CHECK refuses what the schema takes, :schema where the schema
@@ -37,7 +37,10 @@
    :values-needed (a regex, a function, a long text's length), :no-candidates (no value tried that
    both take, or none that both refuse: give :values), :errored.
    :undeclared, the CHECKs no declaration is for: :undeclared, or what reads no one column,
-   :multi-column, :whole-row, :system-column, :no-column, or :not-enforced.
+   :multi-column, :whole-row, :system-column, :no-column, or :not-enforced. The first two have
+   :refuses, {column [value ...]}, the values tried of a column that it refuses whatever its other
+   columns hold (of a declared column, those its schema takes), and :unknown, {column why}, the
+   undeclared columns of which the values tried do not tell.
    :documents, the declared json and jsonb columns no CHECK reads; a document's schema is always
    taken as :narrower?.
 

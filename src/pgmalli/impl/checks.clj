@@ -330,6 +330,74 @@
                             :when u]
                         u))}))
 
+;;; what the CHECKs no declaration is for refuse
+
+(def ^:private most-combinations
+  "The most rows one CHECK is asked of: PostgreSQL judges so many of a plain expression in about a
+   second. Past it the CHECK's columns are :unknown."
+  1000000)
+
+(defn- spread
+  "Values that make a row of the others pass, as starts < ends does with a greater one: refused
+   themselves, they say nothing of the column alone, and are not told."
+  [kind {:keys [name]}]
+  (case kind
+    :integer (into [2 3 -2 -3] (integer-types name))
+    :number [2M 3M 1000000000M -2M -3M -1000000000M]
+    :date (map #(java.time.LocalDate/of (int %) 1 1) [1800 1900 2100 2200])
+    :text ["zy" "zz"]
+    :other ["1800-01-01" "1900-01-01" "2100-01-01" "2200-01-01"]
+    []))
+
+(defn- of-any-type
+  "Values for a column of a type pgmalli proposes none of: texts one type or another reads, which
+   PostgreSQL tells, and arrays of one."
+  [kind sql]
+  (case kind
+    :other (concat ["1970-01-01" "2000-01-01" "00000000-0000-0000-0000-000000000000" "11111111-1111-1111-1111-111111111111" "00:00" "01:00" "127.0.0.1" "[1,2)" "[2000-01-01,2000-01-02)" "empty" "1"]
+                   (texts-in sql))
+    :array (cons [] (map vector (concat ["a" 0 1] (texts-in sql) (numbers-in sql))))
+    nil))
+
+(defn- asked
+  "An undeclared check as refusals.sql reads it, and under :tried the candidates of each column; nil
+   for one that holds no row, or is not of columns alone. A domain's is asked of one column of it."
+  [check columns declarations]
+  (let [{:keys [why elements relation]} (meta check)
+        several? (= :multi-column why)
+        ks (if (:domain check) (take 1 (remove elements (:columns check))) (:columns check))]
+    (when (and (seq ks) (not (:not-enforced check)) (or (nil? why) several?))
+      (let [tried (for [k ks
+                        :let [{:keys [not_null] :as column} (columns k) kind (kind column)
+                              lone (set (map #(sent kind %) (when several? (spread kind column))))
+                              near (set (map #(sent kind %) (when several? (filter integer? (mapcat around (numbers-in (:sql check)))))))
+                              d {:schema (get-in declarations [k :schema] (m/schema :any))
+                                 :values (concat (of-any-type kind (:sql check)) (get-in declarations [k :values]) (when several? (spread kind column)))}]]
+                    (for [{:keys [sent takes] :as c} (candidates column d [(:sql check)]) :when (not (and not_null (nil? sent)))]
+                      (assoc c :told (and takes (or (not (lone sent)) (contains? near sent))))))]
+        {:check check :ks ks :tried tried
+         :relation (if (:domain check) "d" relation) :sql (:sql check)
+         :columns (for [[k cs] (map vector ks tried)]
+                    {:name (if (:domain check) "value" (:column (columns k))) :type (:type (columns k)) :values (map :sent cs)})}))))
+
+(defn- refusals
+  "{:refuses {column [value ...]} :unknown {column why}} of an asked check, by PostgreSQL's verdict on it."
+  [{:keys [check ks tried]} {:keys [error many typed passed]} declarations]
+  (let [columns (map (fn [k cs typed passed]
+                       (let [cs (vec cs)]
+                         {:k k :refused (into [] (comp (remove (set passed)) (map cs) (filter :told) (map :value)) typed)
+                          :stuck? (not-any? #(some? (:sent (cs %))) passed)}))
+                     ks tried (or typed (repeat nil)) (or passed (repeat nil)))
+        why (fn [{:keys [k refused stuck?]}]
+              (let [other (some #(when (and (:stuck? %) (not= k (:k %))) (:k %)) columns)]
+                (cond error (str "it raises: " error)
+                      many (str many " combinations of values are more than the " most-combinations " tried")
+                      stuck? "it takes no value tried"
+                      (and other (seq refused)) (str "it takes no value tried of " other ", which may be all that refuses " (shown-all refused)))))
+        told (for [c columns, k (if (:domain check) (:columns check) [(:k c)])] [k (why c) (:refused c)])]
+    {:refuses (into {} (for [[k why refused] told :when (and (not why) (seq refused))] [k refused]))
+     :unknown (into {} (for [[k why] told :when (and why (not (declarations k)))] [k why]))}))
+
 ;;; declarations
 
 (def ^:private declaration
@@ -387,9 +455,15 @@
                                                                                (for [c aside] (unverified k [c] (reason c) {}))))
                                          (and (empty? (on k)) (= :document kind)) (assoc :documents [k])
                                          (and (empty? (on k)) (not= :document kind)) (update :unverified conj (unverified k [] :no-check {}))))))))
-        covered? #(and (alone? %) (seq (:columns %)) (every? declarations (or (seq (:written (meta %))) (:columns %))))]
+        covered? #(and (alone? %) (seq (:columns %)) (every? declarations (or (seq (:written (meta %))) (:columns %))))
+        undeclared (remove covered? (own checks))
+        asks (keep #(asked % columns declarations) undeclared)
+        refused (when (seq asks)
+                  (into {} (map (fn [a verdict] [(:check a) (refusals a verdict declarations)])
+                                asks (run-sql (:db config) "refusals.sql" {:most most-combinations :checks (map #(select-keys % [:relation :sql :columns]) asks)}))))]
     {:drift (into [] (mapcat :drift) results)
      :unverified (into [] (mapcat :unverified) results)
-     :undeclared (vec (for [c (own checks) :when (not (covered? c))]
-                        (assoc c :reason (cond (:why (meta c)) (:why (meta c)) (:not-enforced c) :not-enforced :else :undeclared))))
+     :undeclared (vec (for [c undeclared]
+                        (merge (assoc c :reason (cond (:why (meta c)) (:why (meta c)) (:not-enforced c) :not-enforced :else :undeclared))
+                               (refused c))))
      :documents (into [] (mapcat :documents) results)}))

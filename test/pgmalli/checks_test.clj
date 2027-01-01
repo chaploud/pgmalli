@@ -335,3 +335,39 @@
            (found {:app.t/j [:maybe [:map [:kind [:enum "a" "z"]]]] :app.t/o [:orn [:p [:enum "x" "y"]] [:q [:= "zz"]]]
                    :app.t/i [:multi {:dispatch #(= 9 %)} [true [:= 9]] [false [:enum 1 2]]]})))
     (is (= [[:app.t/o :values-needed ["t_o_check"]]] (reasons (drift {:app.t/o [:orn [:p [:re "^[xy]$"]]]}))))))
+
+(defn- limits
+  "{constraint [refuses, the columns unknown]} of the undeclared."
+  [declarations]
+  (into {} (for [{:keys [constraint refuses unknown]} (:undeclared (drift declarations))] [constraint [refuses (set (keys unknown))]])))
+
+(deftest what-an-undeclared-check-refuses-whatever-its-other-columns-hold
+  (with-db
+    (schema! "CREATE TABLE t (i integer, v text, status text NOT NULL, closed timestamptz, lvl integer, a uuid, b uuid, s timestamptz NOT NULL, e timestamptz NOT NULL,
+                              lo integer NOT NULL, mid integer NOT NULL, hi integer NOT NULL, tags text[], n numeric(5,2) NOT NULL,
+                CONSTRAINT choices CHECK ((status = 'x' AND closed IS NULL) OR (status = 'y' AND closed IS NOT NULL)),
+                CONSTRAINT choices_cast CHECK (CASE WHEN closed IS NULL THEN status::varchar = ANY (ARRAY['x'::varchar]) ELSE status IN ('y') END),
+                CONSTRAINT bound CHECK ((a IS NOT NULL AND lvl <= 4) OR (b IS NOT NULL AND lvl IS NULL)),
+                CONSTRAINT same CHECK ((status = 'x') = (closed IS NULL)), CONSTRAINT one CHECK (num_nonnulls(a, b) = 1),
+                CONSTRAINT before CHECK (s < e), CONSTRAINT chain CHECK (lo < mid AND mid < hi),
+                CONSTRAINT named_as_the_query_is CHECK (i > 0 OR v = 'q'),
+                CONSTRAINT alone CHECK (lvl >= 0), CONSTRAINT elements CHECK (tags <@ ARRAY['x']), CONSTRAINT filled CHECK (n IS NOT NULL));")
+    (let [none [{} #{}] choices [{:app.t/status ["" " " "a" "A" "0"]} #{}]]
+      (is (= {"choices" choices "choices_cast" choices "bound" [{:app.t/lvl [5]} #{}] "same" none "one" none "before" none "chain" none
+              "named_as_the_query_is" none "alone" [{:app.t/lvl [-1 -2147483648]} #{}] "elements" [{:app.t/tags [["a"] [0] [1]]} #{}] "filled" none}
+             (limits {})))
+      (testing "a declared column has what its schema takes alone"
+        (is (= none (get (limits {:app.t/status [:enum "x" "y"]}) "choices")))
+        (is (= [{:app.t/status ["z"]} #{}] (get (limits {:app.t/status [:enum "x" "y" "z"]}) "choices")))))))
+
+(deftest what-the-values-tried-do-not-tell-is-unknown
+  (with-db
+    (schema! "CREATE DOMAIN small AS integer CONSTRAINT small CHECK (VALUE BETWEEN 1 AND 3);
+              CREATE TABLE t (status text, code text, a integer, b integer, c integer, d integer, e integer, f integer, g integer, s small, ss small[],
+                CONSTRAINT other CHECK ((status = 'x' AND code ~ '^z-[0-9]+$') OR (status = 'y' AND code IS NULL)),
+                CONSTRAINT alone CHECK (code ~ '^z-[0-9]+$'), CONSTRAINT raises CHECK (10 / a > b), CONSTRAINT many CHECK (num_nonnulls(a, b, c, d, e, f, g) <= 1),
+                CONSTRAINT whole CHECK (t IS NOT NULL));")
+    (is (= {"other" [{} #{:app.t/status :app.t/code}] "alone" [{} #{:app.t/code}] "raises" [{} #{:app.t/a :app.t/b}]
+            "many" [{} #{:app.t/a :app.t/b :app.t/c :app.t/d :app.t/e :app.t/f :app.t/g}]
+            "small" [{:app.t/s [0 -1 -2147483648 2147483647 4] :app.t/ss [0 -1 -2147483648 2147483647 4]} #{}] "whole" [nil #{}]}
+           (limits {})))))
