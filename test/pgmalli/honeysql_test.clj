@@ -4115,7 +4115,9 @@
       (doseq [[column shape refused taken] [[:v [:not= "a"] ["a" :a] ["b" :b]] [:v [:not [:enum "a"]] ["a" :a] ["b" :b]] [:v :keyword [] ["b" :b]] [:v [:and :keyword [:enum :a :b]] ["c" :c] ["a" :b]] [:v [:fn #{:a}] ["b"] ["a" :a]]
                                             [:v [:fn #(not= "a" %)] ["a" :a] ["b" :b]]
                                             [:v [:not= ""] [""] ["b"]] [:m [:not= :ok] [:ok] [:sad]] [:m [:not [:enum :ok]] [:ok] [:sad]]
-                                            [:n [:not= 1M] [1 1M 1.0M] [2 2M]] [:n [:enum 1 2.5M] [2 2.4M] [1 1M 2.5M]] [:n [:not [:enum 1M]] [1 1M] [2 2M]] [:i [:not= 1] [1] [2]] [:i [:>= 0.5] [0] [1]]
+                                            [:n [:not= 1M] [1 1M 1.0M] [2 2M]] [:n [:enum 1 2.5M] [2 2.4M] [1 1M 2.5M]] [:n [:not [:enum 1M]] [1 1M] [2 2M]] [:i [:not= 1] [1] [2]] [:i [:and [:> 10] [:< 100] [:not= 50]] [50 10 100] [49 11]] [:id [:< 0] [Long/MAX_VALUE] [Long/MIN_VALUE]]
+                                            [:n [:and [:> 1] [:< 10] [:not= 5M]] [5 5M 1 10] [4 6M]] [:n [:and [:> 1.2M] [:< 1.4M] [:not= 1.3M]] [1.3M] [1.31M]]
+                                            [:d [:and [:>= 0.5] [:<= 0.6] [:not= 0.55]] [0.55] [0.56]] [:v [:fn #(and (= 5 (count (name %))) (not= "admin" %))] ["admin" :admin] ["guest"]] [:i [:>= 0.5] [0] [1]]
                                             [:nn [:<= 10] [10.005M 11] [10.004M 10]] [:nn [:> 0] [0.004M 0] [0.005M 1]]]
               :let [r (reg {(keyword "s.t" (name column)) shape})
                     x (get-in (h/analyze r {:update :t :set {column :?x}} (assoc o :format {})) [:args :x])

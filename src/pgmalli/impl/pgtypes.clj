@@ -251,18 +251,25 @@
   [f x]
   (if (sequential? x) (mapv #(leaves f %) x) (some-> x f)))
 
+(defn- beside
+  "[f ...], f of a number of class as giving another near it, where a shape of bounds takes one."
+  [as & steps]
+  (for [d steps] (fn [n] (if (and (decimal? n) (< 100 (abs (.scale ^java.math.BigDecimal n)))) n (as (+' n d))))))
+
 (defn- classes
-  "What a text or a number of a column may be written as in a shape: [f value ...], f of a value read
-   giving it in the class, identity where column-value gives it so, and values of the class no shape
-   lists by chance; nil from f for one the class has none of. The class a column of type t is read
-   in, labels? its enum's, is first."
+  "What a text or a number of a column may be written as in a shape: [f g ...], f of a value read
+   giving it in the class, identity where column-value gives it so, nil for one the class has none
+   of; each g of that one giving another of the class, which tells whether a shape takes any: near
+   it, or one no shape lists by chance. The class a column of type t is read in, labels? its
+   enum's, is first."
   [t labels?]
-  (let [texts [identity "pgmalli probe" "~~"]
-        keywords [keyword :pgmalli-probe :-]
-        longs [#(when (and (< -1e18 (double %) 1e18) (== % (long %))) (long %)) 7919 -7919 3]
-        doubles [double 7919.125 -7919.125 0.125]
-        floats [float (float 7919.125) (float -7919.125) (float 0.125)]
-        decimals [#(when (Double/isFinite (double %)) (bigdec %)) 7919.125M -7919.125M 0.125M]
+  (let [texts [identity (constantly "pgmalli probe") (constantly "~~") #(apply str (repeat (count %) "x"))]
+        keywords [keyword (constantly :pgmalli-probe) (constantly :-)]
+        numbers (fn [f as & near] (into [f (constantly (as 7919)) (constantly (as -7919)) (constantly (as 0.125M))] (apply beside as near)))
+        longs (numbers #(when (and (< -1e18 (double %) 1e18) (== % (long %))) (long %)) unchecked-long 1 -1)
+        doubles (numbers double double 1 -1 0.01 -0.01)
+        floats (numbers float float 1 -1 0.01 -0.01)
+        decimals (numbers #(when (Double/isFinite (double %)) (bigdec %)) bigdec 1M -1M 0.01M -0.01M)
         t (or (types/element t) t)]
     (cond (accept/integer-type? t) [(assoc longs 0 identity) decimals doubles]
           (= "numeric" t) [(assoc decimals 0 identity) longs doubles]
@@ -286,11 +293,11 @@
                      classes (classes (:pg/type column) (= :enum (m/type (m/schema own options))))
                      classed? #(or (string? %) (number? %))
                      takes? (fn [x]
-                              (loop [[[as & probes] & more] classes]
+                              (loop [[[as & others] & more] classes]
                                 (let [same? (identical? identity as)
                                       v (if same? x (leaves #(if (classed? %) (as %) %) x))]
                                   (cond (valid? v) (or same? (= (leaves some? v) (leaves some? x)))
-                                        (or (empty? more) (some (fn [p] (valid? (leaves #(if (classed? %) p %) x))) probes)) false
+                                        (or (empty? more) (some (fn [g] (valid? (leaves #(if (or (classed? %) (keyword? %)) (g %) %) v))) others)) false
                                         :else (recur more)))))
                      holds? (fn holds? [x] (if (and (sequential? x) (some sequential? x))
                                              (every? holds? (remove nil? x))
