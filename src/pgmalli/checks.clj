@@ -37,13 +37,14 @@
    :values-needed (a regex, a function, a long text's length), :no-candidates (no value tried that
    both take, or none that both refuse: give :values), :errored.
    :undeclared, the CHECKs no declaration is for: :undeclared, or what reads no one column,
-   :multi-column, :whole-row, :system-column, :no-column, or :not-enforced. The first two have
-   :refuses, {column [value ...]}, the values tried of a column that it refuses whatever its other
-   columns hold (of a declared column, those its schema takes), and :unknown, {column why}, the
-   undeclared columns of which the values tried do not tell.
+   :multi-column, :whole-row, :system-column, :no-column, or :not-enforced. Those of :undeclared and
+   :multi-column have :refuses, {column [value ...]}, the values tried that the CHECK refuses whatever
+   its other columns hold (of a declared column, those its schema takes), and :unknown, {column why},
+   the undeclared columns the values tried do not tell of.
    :documents, the declared json and jsonb columns no CHECK reads; a document's schema is always
    taken as :narrower?.
 
-   The values tried are the same each time. That they agree is no proof that all do."
+   The values tried are the same each time. That they agree, or show no limit, is
+   no proof for the rest."
   ([config declarations] (drift config declarations {}))
   ([config declarations opts] (checks/drift config declarations opts)))

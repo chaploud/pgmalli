@@ -343,31 +343,63 @@
 
 (deftest what-an-undeclared-check-refuses-whatever-its-other-columns-hold
   (with-db
-    (schema! "CREATE TABLE t (i integer, v text, status text NOT NULL, closed timestamptz, lvl integer, a uuid, b uuid, s timestamptz NOT NULL, e timestamptz NOT NULL,
-                              lo integer NOT NULL, mid integer NOT NULL, hi integer NOT NULL, tags text[], n numeric(5,2) NOT NULL,
+    (schema! "CREATE TABLE t (i integer, v text, status text NOT NULL, closed timestamptz, lvl integer, a uuid, b uuid, tags text[], n numeric(5,2) NOT NULL, c integer,
                 CONSTRAINT choices CHECK ((status = 'x' AND closed IS NULL) OR (status = 'y' AND closed IS NOT NULL)),
                 CONSTRAINT choices_cast CHECK (CASE WHEN closed IS NULL THEN status::varchar = ANY (ARRAY['x'::varchar]) ELSE status IN ('y') END),
                 CONSTRAINT bound CHECK ((a IS NOT NULL AND lvl <= 4) OR (b IS NOT NULL AND lvl IS NULL)),
+                CONSTRAINT bound_beside_a_wide_value CHECK ((a IS NOT NULL AND n <= 2) OR (b IS NOT NULL AND n = 0)),
                 CONSTRAINT same CHECK ((status = 'x') = (closed IS NULL)), CONSTRAINT one CHECK (num_nonnulls(a, b) = 1),
-                CONSTRAINT before CHECK (s < e), CONSTRAINT chain CHECK (lo < mid AND mid < hi),
+                CONSTRAINT sum CHECK (lvl + i <= c),
                 CONSTRAINT named_as_the_query_is CHECK (i > 0 OR v = 'q'),
-                CONSTRAINT alone CHECK (lvl >= 0), CONSTRAINT elements CHECK (tags <@ ARRAY['x']), CONSTRAINT filled CHECK (n IS NOT NULL));")
-    (let [none [{} #{}] choices [{:app.t/status ["" " " "a" "A" "0"]} #{}]]
-      (is (= {"choices" choices "choices_cast" choices "bound" [{:app.t/lvl [5]} #{}] "same" none "one" none "before" none "chain" none
-              "named_as_the_query_is" none "alone" [{:app.t/lvl [-1 -2147483648]} #{}] "elements" [{:app.t/tags [["a"] [0] [1]]} #{}] "filled" none}
+                CONSTRAINT alone CHECK (lvl >= 0), CONSTRAINT elements CHECK (tags <@ ARRAY['x']));")
+    (let [none [{} #{}] choices [{:app.t/status ["" " " "a" "A" "0" "zy" "zz"]} #{}]]
+      (is (= {"choices" (update-in choices [0 :app.t/status] #(subvec % 0 5)) "choices_cast" (update-in choices [0 :app.t/status] #(subvec % 0 5))
+              "bound" [{:app.t/lvl [5]} #{}] "bound_beside_a_wide_value" [{:app.t/n [3M]} #{}]
+              "same" none "one" none "sum" none "named_as_the_query_is" none
+              "alone" [{:app.t/lvl [-1 -2147483648 -10000 -500000000]} #{}] "elements" [{:app.t/tags [["a"] [0] [1] [1 1] [1 1 1]]} #{}]}
              (limits {})))
       (testing "a declared column has what its schema takes alone"
         (is (= none (get (limits {:app.t/status [:enum "x" "y"]}) "choices")))
         (is (= [{:app.t/status ["z"]} #{}] (get (limits {:app.t/status [:enum "x" "y" "z"]}) "choices")))))))
 
+(deftest a-check-that-only-orders-its-columns-refuses-nothing
+  (with-db
+    (doseq [type ["integer" "smallint" "bigint" "numeric(5,2)" "double precision" "date" "timestamptz" "time" "interval" "uuid" "bytea"]]
+      (schema! (str "CREATE TABLE t (lo " type " NOT NULL, hi " type " NOT NULL, CONSTRAINT k CHECK (lo < hi));"))
+      (is (= {"k" [{} #{}]} (limits {})) type))
+    (schema! "CREATE TABLE t (lo integer NOT NULL, mid integer NOT NULL, hi integer NOT NULL, CONSTRAINT k CHECK (lo < mid AND mid < hi),
+                              a text[] NOT NULL, b text[] NOT NULL, CONSTRAINT lengths CHECK (cardinality(a) < cardinality(b)));")
+    (is (= {"k" [{} #{}] "lengths" [{} #{}]} (limits {})))))
+
 (deftest what-the-values-tried-do-not-tell-is-unknown
   (with-db
-    (schema! "CREATE DOMAIN small AS integer CONSTRAINT small CHECK (VALUE BETWEEN 1 AND 3);
-              CREATE TABLE t (status text, code text, a integer, b integer, c integer, d integer, e integer, f integer, g integer, s small, ss small[],
+    (schema! "CREATE TABLE t (status text, code text, a integer, b integer, c integer, d integer, e integer, f integer, g integer, long text, at point NOT NULL,
                 CONSTRAINT other CHECK ((status = 'x' AND code ~ '^z-[0-9]+$') OR (status = 'y' AND code IS NULL)),
                 CONSTRAINT alone CHECK (code ~ '^z-[0-9]+$'), CONSTRAINT raises CHECK (10 / a > b), CONSTRAINT many CHECK (num_nonnulls(a, b, c, d, e, f, g) <= 1),
-                CONSTRAINT whole CHECK (t IS NOT NULL));")
+                CONSTRAINT long CHECK (char_length(long) <= 200000), CONSTRAINT unread CHECK (at IS NOT NULL OR a > 0));")
     (is (= {"other" [{} #{:app.t/status :app.t/code}] "alone" [{} #{:app.t/code}] "raises" [{} #{:app.t/a :app.t/b}]
             "many" [{} #{:app.t/a :app.t/b :app.t/c :app.t/d :app.t/e :app.t/f :app.t/g}]
-            "small" [{:app.t/s [0 -1 -2147483648 2147483647 4] :app.t/ss [0 -1 -2147483648 2147483647 4]} #{}] "whole" [nil #{}]}
+            "long" [{} #{:app.t/long}] "unread" [{} #{:app.t/a :app.t/at}]}
            (limits {})))))
+
+(deftest a-check-that-takes-too-long-is-unknown-and-loses-nothing-else
+  (with-db
+    (schema! "CREATE TABLE t (a integer CONSTRAINT slow CHECK (pg_sleep(60) IS NULL OR a > 0), b integer CONSTRAINT b CHECK (b > 0), c integer CONSTRAINT c CHECK (c > 0));")
+    (exec-sql! (str "ALTER DATABASE " (:dbname *db*) " SET statement_timeout = '2s';"))
+    (try (let [r (drift {:app.t/c [:int {:min 0}]})]
+           (is (= [0] (:values (first (:drift r)))))
+           (is (= {"slow" [nil [:app.t/a]] "b" [[:app.t/b] nil]} (into {} (for [u (:undeclared r)] [(:constraint u) [(keys (:refuses u)) (keys (:unknown u))]])))))
+         (finally (exec-sql! (str "ALTER DATABASE " (:dbname *db*) " RESET statement_timeout;"))))))
+
+(deftest a-check-of-no-column-to-ask-is-listed-all-the-same
+  (with-db
+    (schema! "CREATE DOMAIN small AS integer CONSTRAINT small CHECK (VALUE BETWEEN 1 AND 3); CREATE TABLE t (b small[], CONSTRAINT always CHECK (true), CONSTRAINT whole CHECK (t IS NOT NULL));")
+    (is (= {"small" [{} #{:app.t/b}] "always" [nil #{}] "whole" [nil #{}]} (limits {})))))
+
+(deftest a-domains-check-is-told-of-each-column-not-declared
+  (with-db
+    (schema! "CREATE DOMAIN small AS integer CONSTRAINT small CHECK (VALUE BETWEEN 1 AND 3); CREATE TABLE t (a small, b small);")
+    (let [refused [0 -1 -2147483648 2147483647 4 10000 -10000 500000000 -500000000]]
+      (is (= {"small" [{:app.t/a refused :app.t/b refused} #{}]} (limits {})))
+      (is (= {"small" [{:app.t/b refused} #{}]} (limits {:app.t/a [:int {:min 1 :max 3}]})))
+      (is (= {"small" [{:app.t/a refused} #{}]} (limits {:app.t/b [:int {:min 1 :max 3}]}))))))
