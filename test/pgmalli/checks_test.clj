@@ -357,10 +357,28 @@
               "bound" [{:app.t/lvl [5]} #{}] "bound_beside_a_wide_value" [{:app.t/n [3M]} #{}]
               "same" none "one" none "sum" none "named_as_the_query_is" none
               "alone" [{:app.t/lvl [-1 -2147483648 -10000 -500000000]} #{}] "elements" [{:app.t/tags [["a"] [0] [1] [1 1] [1 1 1]]} #{}]}
-             (limits {})))
-      (testing "a declared column has what its schema takes alone"
-        (is (= none (get (limits {:app.t/status [:enum "x" "y"]}) "choices")))
-        (is (= [{:app.t/status ["z"]} #{}] (get (limits {:app.t/status [:enum "x" "y" "z"]}) "choices")))))))
+             (limits {}))))))
+
+(deftest what-a-check-of-several-columns-refuses-of-a-declared-one-is-unverified
+  (with-db
+    (schema! "CREATE TABLE t (status text CONSTRAINT own CHECK (status IN ('x', 'y', 'z')), closed timestamptz, lone text, kind text NOT NULL, code text NOT NULL,
+                CONSTRAINT stale CHECK ((status = 'x') = (closed IS NULL) AND status IN ('x', 'y')),
+                CONSTRAINT lone CHECK ((lone = 'x' AND closed IS NULL) OR (lone = 'y' AND closed IS NOT NULL)),
+                CONSTRAINT zip CHECK (kind <> 'zip' OR code ~ '^[0-9]{5}$'));")
+    (let [told (fn [ds] (for [u (:unverified (drift ds))] [(:column u) (:reason u) (:values u) (map :constraint (:checks u))]))]
+      (testing "beside a CHECK of its own that agrees"
+        (is (= [[:app.t/status :multi-column ["z"] ["stale"]]] (told {:app.t/status [:enum "x" "y" "z"]})))
+        (is (= [] (:drift (drift {:app.t/status [:enum "x" "y" "z"]}))) "what every combination tried refuses is no proof")
+        (is (str/includes? (:message (first (:unverified (drift {:app.t/status [:enum "x" "y" "z"]})))) "takes \"z\", which stale refuses with every value tried")))
+      (testing "once, of a column with no CHECK of its own"
+        (is (= [[:app.t/lone :multi-column ["w"] ["lone"]]] (told {:app.t/lone [:enum "x" "y" "w"]})))
+        (is (= [[:app.t/lone :multi-column nil ["lone"]]] (told {:app.t/lone [:enum "x" "y"]}))))
+      (testing "not among the undeclared"
+        (is (= [{} #{}] (get (limits {:app.t/status [:enum "x" "y" "z"]}) "stale"))))
+      (testing "values given for the other column it passes with end it"
+        (let [kind {:app.t/kind [:enum "zip" "none"]}]
+          (is (= [[:app.t/kind :multi-column ["zip"] ["zip"]]] (told kind)))
+          (is (not-any? #(= ["zip"] (nth % 2)) (told (assoc kind :app.t/code {:schema [:re "^.+$"] :values ["12345"]})))))))))
 
 (deftest a-check-that-only-orders-its-columns-refuses-nothing
   (with-db

@@ -553,12 +553,15 @@ column's type. That the two agree on the values tried is no proof that they agre
   `{:schema [:re "^[A-Z]{3}$"] :values ["ABC" "ABCD" "abc"]}`.
 - A CHECK of several columns is compared with no schema. A list of choices inside one leaves its
   column `:unverified` (`:multi-column`); make the list a CHECK of its own to compare it. So is a
-  column whose own CHECK takes what its schema refuses and such a CHECK may refuse too.
+  column whose own CHECK takes what its schema refuses and such a CHECK may refuse too, and one
+  whose schema takes what such a CHECK refuses with every value tried of its other columns, as where
+  a migration added a choice to one CHECK of the two.
 - `:unknown` says why the values tried do not tell of a column: none passes (a regex asks for more),
   a CHECK of the column alone refuses none, the CHECK raises, or its columns are too many to try.
 - No column in `:refuses` or `:unknown` means the values tried showed no limit, not that there is
   none. And a value is refused where its CHECK asks for what was not tried: `kind <> 'zip' OR code ~
-  '^[0-9]{5}$'`, of two NOT NULL columns, refuses `"zip"`. Both call for a look, not for trust.
+  '^[0-9]{5}$'`, of two NOT NULL columns, refuses `"zip"` until `code` is declared
+  with a value that passes, `{:schema ... :values ["12345"]}`.
 - A text is tried as the keyword too, as pgmalli sends one: `[:enum :draft]` is for a `text` column.
 - A value the column's type refuses is not compared, and NULL only where your schema takes nil.
 - The functions a CHECK calls run, under the connection's `search_path`.

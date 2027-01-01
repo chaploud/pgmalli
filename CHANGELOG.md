@@ -10,6 +10,9 @@ break what [Stability](README.md#stability) lists; its entry says what to do.
   columns hold, and `:unknown`, the columns the values tried do not tell of, and why. So a list of
   choices inside a CHECK of several columns is found without reading its SQL, and told from a CHECK
   that only relates its columns, `starts < ends` ([CHECKs](README.md#checks)).
+* A declared column whose schema takes a value such a CHECK always refused when tried is
+  `:unverified` (`:multi-column`, with the `:values`), also where a CHECK of its own agrees with the
+  schema. A test that `:unverified` is empty may fail for a CHECK a migration forgot.
 
 The generated file needs no regenerating.
 
