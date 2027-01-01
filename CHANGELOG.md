@@ -3,6 +3,16 @@
 pgmalli follows [semantic versioning](https://semver.org). Before 1.0, a minor release may
 break what [Stability](README.md#stability) lists; its entry says what to do.
 
+## 0.4.8
+
+* `pgmalli.checks/drift` tells what an undeclared CHECK refuses. Each of `:undeclared` that is of
+  columns alone has `:refuses`, the values tried of each column that it refuses whatever its other
+  columns hold, and `:unknown`, the columns the values tried do not tell of, and why. So a list of
+  choices inside a CHECK of several columns is found without reading its SQL, and told from a CHECK
+  that only relates its columns, `starts < ends` ([CHECKs](README.md#checks)).
+
+The generated file needs no regenerating.
+
 ## 0.4.7
 
 * `pgmalli.checks` works from the jar: that of 0.4.6 lacked the SQL files `drift` and
