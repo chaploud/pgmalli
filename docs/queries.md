@@ -807,7 +807,8 @@ PostgreSQL reads it through the type's input.
 
 - A write to a view PostgreSQL cannot update (one with an aggregate, a join, DISTINCT ...): it
   is typed as a table's.
-- What [types.md](types.md#names-in-the-registry) leaves to the database: a CHECK and the like.
+- What [types.md](types.md#names-in-the-registry) leaves to the database: a CHECK and the like
+  ([comparing a CHECK](../README.md#checks) with a schema of yours needs the database).
 - A search path other than `pg_catalog` and then `:schema` (one naming `pg_catalog` later, or
   several schemas): a call resolves as under that one. A cast the application defines
   (`CREATE CAST`), and an extension's type's category, are not read: a call whose argument is of

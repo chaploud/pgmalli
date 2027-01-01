@@ -14,6 +14,7 @@ generate test data and check HoneySQL queries, without a database at hand.
 - [Function schemas for queries](#function-schemas-for-queries): instrument query functions
 - [Keeping the file current](#keeping-the-file-current): a stale file fails CI
 - [Column shapes](#column-shapes)
+- [CHECKs](#checks): a test that your schemas and the database's CHECKs agree
 - [Supported versions](#supported-versions), [Limits](#limits) and [Stability](#stability)
 - Reference: [types and constraints](docs/types.md), [reading rows](docs/reading-rows.md),
   [queries](docs/queries.md)
@@ -479,6 +480,64 @@ A `[:ref ...]` to your own schema needs a registry holding it (without one, mall
 ;; => true
 ```
 
+## CHECKs
+
+A `CHECK (status IN ('draft', 'done'))` and your `[:enum :draft :done]` say one rule twice, and
+a migration changes one of them. `pgmalli.checks/drift` compares the two, in a test that has a
+database: it takes the map `generate!` does, and your schemas by column, a `:shapes` map as it is.
+
+<!-- :test-doc-blocks/skip -->
+```clojure
+(require '[pgmalli.checks :as checks])
+
+(def config {:schemas ["public"] :db {:jdbcUrl "jdbc:postgresql://localhost/app_test" :user "app"}})
+
+(def declarations
+  {:public.posts/likes [:int {:min 0}]
+   :public.events/schema_version [:enum 1 2]})
+
+(deftest schemas-agree-with-the-checks
+  (let [{:keys [drift unverified]} (checks/drift config declarations)]
+    (is (= [] (map :message drift)))
+    (is (= [] (map :message unverified)))))
+
+(deftest every-other-check-is-known
+  (is (= #{["public.groups" "groups_name_check"] ["public.events" "events_payload_check"]
+           ["public.posts" "likes_within_views"] ["public.users" "closed_at_matches_status"]}
+         (set (map (juxt (some-fn :table :domain) :constraint) (:undeclared (checks/drift config declarations)))))))
+```
+
+The second test is for a project that wants each new CHECK looked at: it fails until the CHECK
+gets a schema or its name is added. With `[:int {:min -1}]` for `likes`, the first says:
+
+```
+:public.posts/likes: the schema takes -1, which posts_likes_check refuses, so a write of it fails: change the one that is wrong
+```
+
+| key | holds |
+|---|---|
+| `:drift` | values the two judge apart: `:refused-by :check` where the schema takes them, `:refused-by :schema` where the column's type and its CHECKs do |
+| `:unverified` | declared columns no CHECK was compared with, and CHECKs that could not be, with the `:reason` |
+| `:undeclared` | the CHECKs no declaration is for, those of several columns among them |
+| `:documents` | declared `json` and `jsonb` columns no CHECK reads |
+
+pgmalli never decides what a CHECK means: PostgreSQL evaluates it, in a read-only transaction,
+and its text is only searched for values to try, beside those your schema names and a few of the
+column's type. That the two agree on the values tried is no proof that they agree on all.
+
+- A schema stricter than the CHECK on purpose is `{:schema [:enum :draft] :narrower? true}`; what
+  it takes and the CHECK refuses is still drift. A document's schema always counts as one.
+- Where no value tried tells the two apart (a regex, a `timestamptz`, an array), the column is
+  `:unverified`, never passed: give values, `{:schema [:re "^[A-Z]{3}$"] :values ["ABC"]}`.
+- A CHECK of several columns is compared with no schema. A list of choices inside one leaves its
+  column `:unverified` (`:multi-column`); make the list a CHECK of its own to compare it.
+- A text is tried as the keyword too, as pgmalli sends one: `[:enum :draft]` is for a `text` column.
+- A value the column's type refuses is not compared, and NULL only where your schema takes nil.
+- The functions a CHECK calls run, under the connection's `search_path`.
+- `{:registry r}`, a third argument, is a malli registry of your own names.
+
+`checks/constraints` gives the CHECKs alone, as data: `[{:table :columns :constraint :sql} ...]`.
+
 ## Supported versions
 
 | | |
@@ -505,23 +564,24 @@ CI tests the oldest versions listed here.
   ([docs/queries.md](docs/queries.md#stricter-than-postgresql)).
 - What the database checks beyond a row's column types and NOT NULL (PRIMARY KEY, UNIQUE,
   foreign keys, CHECKs, triggers, EXCLUDE, policies), no schema checks: a row schema holds for
-  one row ([docs/types.md](docs/types.md#names-in-the-registry), [what is read](docs/types.md#what-is-read)).
+  one row; a [CHECK](#checks) can be compared with a schema you write ([docs/types.md](docs/types.md#names-in-the-registry), [what is read](docs/types.md#what-is-read)).
 
 ## Stability
 
 Changing any of these is breaking; before 1.0 it bumps the minor version:
 
-1. the keys of the map `generate!` and `check` take
+1. the keys of the map `generate!`, `check` and `pgmalli.checks` take
 2. the generated file and the registry names
 3. the kinds of `:unrendered` entries and of `h/analyze`'s problems
-4. the public vars of `pgmalli.core`, `pgmalli.generate`, `pgmalli.honeysql`
-   and `pgmalli.jdbc`, and the options of their functions
+4. the public vars of `pgmalli.core`, `pgmalli.generate`, `pgmalli.checks`, `pgmalli.honeysql`
+   and `pgmalli.jdbc`, the options of their functions, and the keys and `:reason`s
+   `pgmalli.checks` gives (not which values it tries)
 5. the `:pgmalli/error` kinds of the errors pgmalli throws
 6. what `check` throws where the file is stale or missing
 
 | `:pgmalli/error` | when |
 |---|---|
-| `:pgmalli.error/invalid-config` | a map `generate!` or `check` cannot use (its `:db` too), a schema the database lacks, or an `:out` that is a symbolic link or a file generate! did not write |
+| `:pgmalli.error/invalid-config` | a map `generate!`, `check` or `pgmalli.checks` cannot use (its `:db` too), a schema the database lacks, or an `:out` that is a symbolic link or a file generate! did not write |
 | `:pgmalli.error/stale` | `check`: the file differs from the database or is missing, with `:out`, `:missing` and `:stale` |
 | `:pgmalli.error/invalid-options` | an option or argument it does not take, with the one meant, or a value `pgmalli.jdbc/sent` cannot send: a document it cannot write as jsonb (two keys of one text, a nil key, a NaN or an infinity, a number past what `numeric` holds, a `\u0000`), an array element of a class it has no text for |
 | `:pgmalli.error/unknown-schema` | a name the registry lacks, or one of the wrong kind (an insert schema where a row's goes), with the one meant |

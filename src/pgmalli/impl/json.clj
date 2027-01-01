@@ -1,7 +1,6 @@
 (ns pgmalli.impl.json
   "JSON with whichever library the runtime has: jsonista on the JVM (json-jvm), cheshire on
-   babashka, which ships it and has no Jackson for jsonista. Writing is the JVM's alone: what
-   writes (pgmalli.jdbc) runs on the JVM.")
+   babashka, which ships it and has no Jackson for jsonista.")
 
 (def ^:private bb? (System/getProperty "babashka.version"))
 
@@ -16,6 +15,6 @@
      (jvm-parse s keywords?))))
 
 (defn write
-  "Data as JSON text, on the JVM."
+  "Data as JSON text."
   [x]
-  ((requiring-resolve 'pgmalli.impl.json-jvm/write) x))
+  ((requiring-resolve (if bb? 'cheshire.core/generate-string 'pgmalli.impl.json-jvm/write)) x))

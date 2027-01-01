@@ -19,7 +19,8 @@ For a schema `public`:
 A row schema checks one row. PRIMARY KEY, UNIQUE and FOREIGN KEY hold across rows, and no
 schema checks them.
 
-A CHECK is no part of a schema: the database checks it, so a row a CHECK refuses validates.
+A CHECK is no part of a schema: the database checks it, so a row a CHECK refuses validates. A
+schema you write for the same rule is [compared with it](../README.md#checks).
 The same holds for a domain's CHECK, a partition's bounds and the length or scale of a type
 (`varchar(n)`, an array's elements' too, `numeric(p, s)`).
 

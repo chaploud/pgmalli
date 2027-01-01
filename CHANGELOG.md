@@ -3,6 +3,33 @@
 pgmalli follows [semantic versioning](https://semver.org). Before 1.0, a minor release may
 break what [Stability](README.md#stability) lists; its entry says what to do.
 
+## 0.5.0
+
+New:
+
+* `pgmalli.checks`: a test that your malli schemas and the database's CHECKs have not drifted
+  apart. `drift` has PostgreSQL judge values your schemas and the CHECKs may take differently, and
+  lists the CHECKs you declare no schema for; `constraints` gives every CHECK as data. pgmalli
+  still derives no type from a CHECK, and the generated file is the same
+  ([CHECKs](README.md#checks)).
+
+A column you gave a [shape](README.md#column-shapes):
+
+* What is compared with it or computed from it is of the type the database declares. `sum` or
+  `coalesce` of a column of `[:enum ...]` or `[:maybe ...]` was `:any`, or typed as the shape,
+  whose `:row` refused what PostgreSQL returns, and `[:coalesce :status "none"]` a false
+  `:enum-literal`.
+* What is written to it is held to its type's range and to the shape both, in whatever form the
+  shape is: `[:enum 1 2]`, which took neither 1 nor 2, `[:>= 0]`, `[:or ...]` and a reference to
+  an enum, which took any value, and `[:int {:min 0}]` on an `integer`, which took 3000000000.
+* Reported now: a literal written to the column, or equal to it, outside a shape of any form, a
+  reference or integers too, where only an `[:enum ...]` of strings given in place was. An
+  `:enum-literal`, or a `:literal-type` with `:shape`. Cast a literal meant to be outside it,
+  `[:= :status [:cast "old" :text]]`.
+* A `[:maybe ...]` shape of a NOT NULL column takes no nil.
+
+The generated file needs no regenerating.
+
 ## 0.4.5
 
 Refused now, as PostgreSQL refuses it or stores something else:

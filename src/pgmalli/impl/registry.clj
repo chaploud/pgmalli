@@ -238,7 +238,7 @@
    registry of the file does not hold."
   (mr/composite-registry base (reify mr/Registry (-schema [_ k] (when (qualified-keyword? k) :any)) (-schemas [_] {}))))
 
-(defn- column-meant
+(defn column-meant
   "The column key meant by k: k with its schema (:users/email for :public.users/email) or
    without pg. (:pg.public.users/email), else the closest."
   [k columns schemas]
