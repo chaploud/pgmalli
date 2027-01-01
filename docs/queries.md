@@ -729,7 +729,8 @@ PostgreSQL reads it through the type's input.
 - <a id="stricter-shape"></a>An argument or a literal written to a column you gave a
   [shape](../README.md#column-shapes) is a value of the shape, which PostgreSQL knows nothing of;
   one of another class than the column is read as (a `Long` to a `numeric` column) is one once
-  converted. A value pgmalli does not convert (an `Instant`, a `PGobject`) is not held to it. So
+  converted, and a shape of another class alone (keywords for a `text` column) takes the value as
+  that class. A value pgmalli does not convert (an `Instant`, a `PGobject`) is not held to it. So
   is a literal equal to the column itself (`=`, `<>`, `IN`, `IS DISTINCT FROM`, each element of
   `[:any [:array [...]]]`), which matches no row of the shape: a misspelt choice; not of a
   `character(n)` or `citext` column, whose `=` takes other texts as equal. To look for a

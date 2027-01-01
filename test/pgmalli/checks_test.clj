@@ -319,7 +319,14 @@
                           :app.t/ts {:schema [:fn #(not (.before ^java.util.Date % #inst "2020-01-01"))] :values [#inst "2020-01-01" #inst "2019-12-31T23:59:59.999"]}})))))
 
 (deftest a-date-is-tried-as-the-instant-it-is-not-in-the-zone-its-text-names
-  (is (= "2019-12-31T23:59:59.999Z" (#'impl/sent :other #inst "2019-12-31T23:59:59.999"))))
+  (is (= #inst "2019-12-31T23:59:59.999" (java.util.Date/from (java.time.Instant/from (java.time.OffsetDateTime/parse (#'impl/sent :other #inst "2019-12-31T23:59:59.999")))))))
+
+(deftest what-the-type-holds-is-what-the-schema-is-asked-of
+  (with-db
+    (schema! "CREATE TABLE t (c char(2) CHECK (c IN ('a', 'b')), n numeric(3) CHECK (n IN (1, 2)));")
+    (is (= [[:app.t/c :schema ["b "] ["t_c_check"]]] (found {:app.t/c [:enum "a "]})))
+    (is (= [[:app.t/c :schema ["a " "b "] ["t_c_check"]]] (found {:app.t/c [:enum "a" "b"]})))
+    (is (= [] (found {:app.t/c [:enum "a " "b "] :app.t/n [:enum 1 2]})))))
 
 (deftest what-a-nullable-document-or-a-named-alternative-takes-is-tried
   (with-db

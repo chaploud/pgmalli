@@ -363,7 +363,13 @@
        (for [a (shape/alternatives t)]
          (cond (= :pg/instance (shape/head a)) a
                (and (= (shape/head a) (shape/head held)) (bounds? a) (bounds? held)) (narrower a held)
-               :else (let [made (filter (m/validator a {:registry registry/base}) (distinct (mapcat #(if (keyword? %) [% (accept/sent-text %)] [% (when (string? %) (keyword %))]) labels)))]
+               :else (let [made (distinct (keep (case (shape/value-kind a)
+                                                  :enum (let [listed (set (shape/entries a))] #(or (listed %) (listed (if (keyword? %) (accept/sent-text %) (when (string? %) (keyword %))))))
+                                                  :string #(if (keyword? %) (accept/sent-text %) (when (string? %) %))
+                                                  :keyword #(when (or (keyword? %) (string? %)) (keyword %))
+                                                  :int #(when (int? %) %)
+                                                  (constantly nil))
+                                                labels))]
                        [:and (cond-> (assoc (select-keys (shape/column-props s) [:pg/type]) :pg/held true)
                                (seq made) (assoc :gen/elements (vec made)))
                         a by-shape])))

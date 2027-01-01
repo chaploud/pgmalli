@@ -496,15 +496,17 @@ database: it takes the map `generate!` does, and your schemas by column, a `:sha
   {:public.posts/likes [:int {:min 0}]
    :public.events/schema_version [:enum 1 2]})
 
+(def compared (delay (checks/drift config declarations)))   ; the database asked once
+
 (deftest schemas-agree-with-the-checks
-  (let [{:keys [drift unverified]} (checks/drift config declarations)]
+  (let [{:keys [drift unverified]} @compared]
     (is (= [] (map :message drift)))
     (is (= [] (map :message unverified)))))
 
 (deftest every-other-check-is-known
   (is (= #{["public.groups" "groups_name_check"] ["public.events" "events_payload_check"]
            ["public.posts" "likes_within_views"] ["public.users" "closed_at_matches_status"]}
-         (set (map (juxt (some-fn :table :domain) :constraint) (:undeclared (checks/drift config declarations)))))))
+         (set (map (juxt (some-fn :table :domain) :constraint) (:undeclared @compared))))))
 ```
 
 The second test is for a project that wants each new CHECK looked at: it fails until the CHECK

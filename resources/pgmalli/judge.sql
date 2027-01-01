@@ -1,7 +1,7 @@
 -- What PostgreSQL says of each value of each try pgmalli.given holds (a JSON array of {"from",
 -- "type", "sql", "values", "read-as"}), as JSON arrays alike: true and false of the CHECK (NULL passes),
--- "changed" for true where the type holds another number (0.5 as 1 in numeric(10)) or another text ('a'
--- padded in char(2)), {"type"} where the
+-- {"held"} for true where the type holds another number (0.5 as 1 in numeric(10)) or another text ('a'
+-- padded in char(2)), the text of it, {"type"} where the
 -- column's type refuses the value, {"error"} where the CHECK raises, each with what it says. Each value is a
 -- subtransaction of its own, so one that raises leaves the others judged.
 DO $pgmalli$
@@ -24,7 +24,7 @@ BEGIN
           INTO ok USING pg_catalog.jsonb_build_object(try ->> 'column', val);
         said := said || CASE WHEN ok AND pg_catalog.jsonb_typeof(held) = try ->> 'read-as'
                               AND CASE try ->> 'read-as' WHEN 'number' THEN held::numeric <> (val #>> '{}')::numeric ELSE (held #>> '{}') COLLATE "C" <> (val #>> '{}') COLLATE "C" END
-                        THEN '["changed"]'::jsonb ELSE pg_catalog.jsonb_build_array(ok) END;
+                        THEN pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('held', held #>> '{}')) ELSE pg_catalog.jsonb_build_array(ok) END;
       -- a failed ASSERT is none of OTHERS
       EXCEPTION WHEN OTHERS OR assert_failure THEN
         said := said || pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('error', SQLERRM));

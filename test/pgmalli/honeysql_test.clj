@@ -4112,9 +4112,10 @@
       (is (= [] (:problems (analyze {:s.t/ci [:enum "a"]} {:select [:id] :from [:t] :where [:= :ci "A"]}))))
       (is (= [false true] (map #(second (takes? {:s.t/r [:double {:max 0.1}]} :r %)) [0.1M 0M])) "(double 0.1f) is above 0.1"))
     (testing "what a shape refuses is refused however it is sent"
-      (doseq [[column shape refused taken] [[:v [:not= "a"] ["a" :a] ["b" :b]] [:v [:not [:enum :a]] ["a" :a] ["b" :b]] [:v [:fn #(not= "a" %)] ["a" :a] ["b" :b]]
-                                            [:v [:not= ""] [""] ["b"]] [:m [:not= "ok"] [:ok] [:sad]] [:m [:not [:enum :ok]] [:ok] [:sad]]
-                                            [:n [:not= 1] [1 1M 1.0M] [2 2M]] [:n [:not [:enum 1M]] [1 1M] [2 2M]] [:i [:not= 1M] [1] [2]]
+      (doseq [[column shape refused taken] [[:v [:not= "a"] ["a" :a] ["b" :b]] [:v [:not [:enum "a"]] ["a" :a] ["b" :b]] [:v :keyword [] ["b" :b]] [:v [:and :keyword [:enum :a :b]] ["c" :c] ["a" :b]] [:v [:fn #{:a}] ["b"] ["a" :a]]
+                                            [:v [:fn #(not= "a" %)] ["a" :a] ["b" :b]]
+                                            [:v [:not= ""] [""] ["b"]] [:m [:not= :ok] [:ok] [:sad]] [:m [:not [:enum :ok]] [:ok] [:sad]]
+                                            [:n [:not= 1M] [1 1M 1.0M] [2 2M]] [:n [:enum 1 2.5M] [2 2.4M] [1 1M 2.5M]] [:n [:not [:enum 1M]] [1 1M] [2 2M]] [:i [:not= 1] [1] [2]] [:i [:>= 0.5] [0] [1]]
                                             [:nn [:<= 10] [10.005M 11] [10.004M 10]] [:nn [:> 0] [0.004M 0] [0.005M 1]]]
               :let [r (reg {(keyword "s.t" (name column)) shape})
                     x (get-in (h/analyze r {:update :t :set {column :?x}} (assoc o :format {})) [:args :x])
@@ -4123,6 +4124,10 @@
         (is (= taken (filter #(m/validate x % {:registry r}) taken)) (pr-str column shape))
         (is (every? seq (map literal refused)) (pr-str column shape))
         (is (every? empty? (map literal taken)) (pr-str column shape)))
+      (doseq [[shape refused taken] [[[:vector [:maybe [:int {:min 0}]]] [[-1]] [[1] [nil 1] []]] [[:vector {:min 2} [:not= 1M]] [[1 2] [2]] [[2 3]]] [[:vector [:>= 0]] [[1 -1]] [[1 2]]]]
+              :let [r (pgmalli/registry (update-in data [:registry :pg.s/t] conj [:na [:vector {:pg/type "numeric[]"} [:maybe 'decimal?]]]) {:shapes {:s.t/na shape}})
+                    x (get-in (h/analyze r {:update :t :set {:na :?x}} (assoc o :format {})) [:args :x])]]
+        (is (= taken (filter #(m/validate x (mapv (fn [n] (some-> n bigdec)) %) {:registry r}) (concat refused taken))) (pr-str shape)))
       (is (= [:literal-type] (map :kind (:problems (analyze {:s.t/nn [:<= 10]} {:select [:id] :from [:t] :where [:= :nn 10.004M]})))) "compared, it is not rounded")
       (is (= [[:literal-type] [:literal-type] []] (for [v [-1 -1M 1]] (map :kind (:problems (analyze {:s.t/i [:int {:min 0}]} {:update :t :set {:i [:inline v]}})))))))
     (testing "rows computed or of another table are of no shape"
@@ -4141,7 +4146,7 @@
                                :nn [[:and 'decimal? [:>= 0]] [:>= 0]]
                                :r [[:double {:min 0 :max 9}] [:double {:min 0.1 :max 0.2}] [:fn #(>= % 0)] [:enum 0.5]]
                                :d [[:double {:min 0.1 :max 0.2}] [:>= 0]]
-                               :v [[:enum "a" "b"] [:enum :a :b] [:not= ""] [:and :string [:fn #(< (count %) 9)]]]
+                               :v [:keyword [:enum "a" "b"] [:enum :a :b] [:not= ""] [:and :string [:fn #(< (count %) 9)]]]
                                :a [[:vector {:min 1} [:int {:min 0 :max 9}]] [:fn seq]]
                                :m [[:enum "ok"] [:enum :ok]]
                                :da (let [d #(java.time.LocalDate/parse %)] [[:time/local-date {:min (d "2030-01-01")}] [:time/local-date {:max (d "2020-01-01")}] [:time/local-date {:min (d "2026-01-01") :max (d "2026-01-02")}]])}

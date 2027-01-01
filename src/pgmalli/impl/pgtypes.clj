@@ -246,58 +246,55 @@
         (accept/number-type? t) (double v)
         :else v))
 
-(defn- as-keywords [x]
-  (cond (string? x) (keyword x) (sequential? x) (mapv as-keywords x) :else x))
+(defn- leaves
+  "x, or a sequential x of any depth, with f of each of its values but nil."
+  [f x]
+  (if (sequential? x) (mapv #(leaves f %) x) (some-> x f)))
 
-(defn- whole
-  "Number n as a long, nil where it is none."
-  [n]
-  (when (and (< -1e18 (double n) 1e18) (== n (long n))) (long n)))
-
-(defn- spellings
-  "Value m a shape lists, and what the column may be given or hold for it: a keyword and its text, a
-   number of each class."
-  [column m]
-  (distinct (cond (keyword? m) [m (accept/sent-text m)]
-                  (string? m) [m (keyword m)]
-                  (sequential? m) [m (column-value column m) (as-keywords (column-value column m))]
-                  (and (number? m) (not (ratio? m)) (Double/isFinite (double m)))
-                  (let [d (bigdec m)] (remove nil? [m d (double d) (whole m) (let [c (column-value column m)] (when (number? c) c))]))
-                  :else [m])))
-
-(defn- spelled
-  "Schema s with the values it lists in each of their spellings, those it refuses too: [:not= :a]
-   refuses the text a."
-  [column s options]
-  (m/walk (m/schema s options)
-          (m/schema-walker
-           (fn [s]
-             (let [listed #(m/into-schema :enum (m/properties s) (distinct (mapcat (partial spellings column) (m/children s))) options)]
-               (case (m/type s)
-                 (:enum :=) (listed)
-                 :not= (m/into-schema :not nil [(listed)] options)
-                 s))))))
+(defn- classes
+  "What a text or a number of a column may be written as in a shape: [f value ...], f of a value read
+   giving it in the class, identity where column-value gives it so, and values of the class no shape
+   lists by chance; nil from f for one the class has none of. The class a column of type t is read
+   in, labels? its enum's, is first."
+  [t labels?]
+  (let [texts [identity "pgmalli probe" "~~"]
+        keywords [keyword :pgmalli-probe :-]
+        longs [#(when (and (< -1e18 (double %) 1e18) (== % (long %))) (long %)) 7919 -7919 3]
+        doubles [double 7919.125 -7919.125 0.125]
+        floats [float (float 7919.125) (float -7919.125) (float 0.125)]
+        decimals [#(when (Double/isFinite (double %)) (bigdec %)) 7919.125M -7919.125M 0.125M]
+        t (or (types/element t) t)]
+    (cond (accept/integer-type? t) [(assoc longs 0 identity) decimals doubles]
+          (= "numeric" t) [(assoc decimals 0 identity) longs doubles]
+          (types/single-precision? t) [floats doubles decimals longs]
+          (accept/number-type? t) [(assoc doubles 0 identity) decimals longs]
+          labels? [keywords texts]
+          :else [texts keywords])))
 
 (def ^:private written-as-schema
   "[:pg/written-as {:pg/type t} own s]: a value s takes as a column of type t holds it
-   (column-value), of any class the column is read in, a text as an enum's keyword too; one that is
-   then no value of own, the column's own schema (an Instant, a string its input reads), passes:
-   pgmalli tells not what the column holds. Each innermost row of a multi-dimensional array is taken
-   as an array."
+   (column-value), in the class the column is read in; where s takes none of that class (a keyword
+   listed for a text column, a long for a numeric one), in the first it takes. One that is then no
+   value of own, the column's own schema (an Instant, a string its input reads), passes: pgmalli
+   tells not what the column holds. Each innermost row of a multi-dimensional array is taken as an
+   array."
   (m/-simple-schema
    {:type :pg/written-as
     :compile (fn [column [own s] options]
                (let [own? (m/validator own options)
-                     valid? (m/validator (spelled column s options) options)
-                     labels? (= :enum (let [f (m/form own options) e (if (vector? f) (last f) f) e (if (and (vector? e) (= :maybe (first e))) (last e) e)]
-                                        (if (and (vector? f) (= :enum (first f))) :enum (when (vector? e) (first e)))))
-                     read-as (fn [x] (cond labels? [x (as-keywords x)]
-                                           (not (number? x)) [x]
-                                           (types/single-precision? (:pg/type column)) [x (float x)]
-                                           :else (cond-> [x] (whole x) (conj (whole x)))))
+                     valid? (m/validator s options)
+                     classes (classes (:pg/type column) (= :enum (m/type (m/schema own options))))
+                     classed? #(or (string? %) (number? %))
+                     takes? (fn [x]
+                              (loop [[[as & probes] & more] classes]
+                                (let [same? (identical? identity as)
+                                      v (if same? x (leaves #(if (classed? %) (as %) %) x))]
+                                  (cond (valid? v) (or same? (= (leaves some? v) (leaves some? x)))
+                                        (or (empty? more) (some (fn [p] (valid? (leaves #(if (classed? %) p %) x))) probes)) false
+                                        :else (recur more)))))
                      holds? (fn holds? [x] (if (and (sequential? x) (some sequential? x))
                                              (every? holds? (remove nil? x))
-                                             (or (not (own? x)) (boolean (some valid? (read-as x))))))]
+                                             (or (not (own? x)) (takes? x))))]
                  {:pred (fn [v] (holds? (column-value column v)))
                   :type-properties {:error/message (str "should be a value of the column's shape, " (pr-str (m/form s options)))}
                   :min 2 :max 2}))}))
