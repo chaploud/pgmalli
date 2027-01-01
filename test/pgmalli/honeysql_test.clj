@@ -8,6 +8,7 @@
             [malli.core :as m]
             [malli.error :as me]
             [malli.generator :as mg]
+            [clojure.walk :as walk]
             [malli.registry :as mr]
             [malli.experimental.time :as time]
             [pgmalli.core :as pgmalli]
@@ -3999,3 +4000,164 @@
 (deftest an-expression-and-its-alias-is-no-row-of-parameters
   (is (not-any? #(= :row-value (:kind %))
                 (check {:with [[:c {:select [:u.id [:nick :n] [[:+ :id 1] :next]] :from [[:users :u]]}]] :select [:c.id :c.n :c.next] :from [:c]}))))
+
+(deftest a-columns-database-type-decides-what-is-sent-compared-and-computed-its-shape-its-own-values-alone
+  (let [data {:schemas ["s"] :database-version "PostgreSQL 17"
+              :registry {:pg.s/mood [:enum "ok" "sad"]
+                         :pg.s/t [:map {:pg/table "s.t"}
+                                  [:id [:int {:pg/type "bigint"}]]
+                                  [:i [:pg/integer {:pg/type "integer"}]]
+                                  [:n [:maybe ['decimal? {:pg/type "numeric"}]]]
+                                  [:v [:string {:pg/type "text"}]]
+                                  [:r [:double {:pg/type "real"}]]
+                                  [:a [:vector {:pg/type "integer[]"} [:maybe :pg/integer]]]
+                                  [:m [:ref {:pg/type "mood"} :pg.s/mood]]
+                                  [:nn ['decimal? {:pg/type "numeric" :pg/precision 4 :pg/scale 2}]]
+                                  [:ci [:string {:pg/type "citext"}]]
+                                  [:da [:time/local-date {:pg/type "date"}]]
+                                  [:d [:double {:pg/type "double precision"}]]]}
+              :functions {} :operators {} :sequences {} :unrendered [] :diagnostics []}
+        app {:app/one-two [:enum 1 2] :app/word [:enum "a" "b"] :app/deep [:ref :app/one-two]}
+        reg (fn [shapes] (mr/composite-registry app (pgmalli/registry data {:shapes shapes})))
+        o {:schema "s"}
+        analyze (fn [shapes q] (h/analyze (reg shapes) q o))
+        takes? (fn [shapes column v]
+                 (let [r (reg shapes)]
+                   [(m/validate (get-in (h/analyze r {:update :t :set {column :?x}} o) [:args :x]) v {:registry r})
+                    (m/validate (h/set-schema r :t o) {column v} {:registry r})]))]
+    (testing "a write takes what the column and the shape both take, whatever form the shape has"
+      (doseq [shape [[:enum 1 2] :app/one-two :app/deep [:maybe [:enum 1 2]] [:or [:= 1] [:= 2]] [:and [:>= 1] [:<= 2]] [:int {:min 1 :max 2}]
+                     [:and :int [:fn #(<= 1 % 2)]] [:fn #(<= 1 % 2)] [:not [:or [:> 2] [:< 1]]]]
+              [v ok?] {1 true 2 true 0 false 3 false -5 false}]
+        (is (= [ok? ok?] (takes? {:s.t/i shape} :i v)) (pr-str shape v))))
+    (testing "an integer's range holds beside a shape of none"
+      (is (= [false false] (takes? {:s.t/i [:int {:min 0}]} :i 3000000000))))
+    (testing "a value of another class is held to the shape as the column holds it"
+      (is (= [true true] (takes? {:s.t/n [:and 'decimal? [:>= 0]]} :n 1)))
+      (is (= [false false] (takes? {:s.t/n [:and 'decimal? [:>= 0]]} :n -1)))
+      (is (= [false false] (takes? {:s.t/r [:double {:min 0}]} :r (float -1.0))))
+      (is (= [true true] (takes? {:s.t/r [:double {:min 0}]} :r (float 1.5))))
+      (let [r (reg {:s.t/v [:string {:min 2}]})
+            x (get-in (h/analyze r {:update :t :set {:v :?x}} o) [:args :x])]
+        (is (= [true false] (map #(m/validate x % {:registry r}) [:xy :x])))))
+    (testing "a value pgmalli cannot tell the column's value of is not held to the shape"
+      (let [d (assoc-in data [:registry :pg.s/t 9] [:at [:time/offset-date-time {:pg/type "timestamp with time zone"}]])
+            r (pgmalli/registry d {:shapes {:s.t/at [:fn #(pos? (.getYear ^java.time.OffsetDateTime %))] :s.t/i [:int {:min 0}]}})
+            x #(get-in (h/analyze r {:update :t :set {% :?x}} (merge o %2)) [:args :x])]
+        (is (m/validate (x :at {}) (java.time.Instant/now) {:registry r}))
+        (is (= [true false] (map #(m/validate (x :i {}) % {:registry r}) [1 -1])))
+        (is (m/validate (x :i {:format {:inline true}}) "5" {:registry r}))))
+    (testing "an array's"
+      (let [r (reg {:s.t/a [:vector {:min 1} [:int {:min 0}]]})
+            x (get-in (h/analyze r {:update :t :set {:a :?x}} o) [:args :x])]
+        (is (= [true false false true false false false] (map #(m/validate x % {:registry r}) [[1] [-1] [] [[1 2] [3 4]] [[1 2] [3 -4]] [1 -1 2] [-1 nil]])))))
+    (testing "a number of more digits than memory holds is none to write out"
+      (doseq [[n kinds] {1e999999999M [] 1e-999999999M [:enum-literal] 0.4M [:enum-literal] 1.4M []}]
+        (is (= kinds (map :kind (:problems (analyze {:s.t/i [:enum 1 2]} {:select [:id] :from [:t] :where [:= :i n]})))) (str (.scale ^BigDecimal n)))))
+    (testing "nothing PostgreSQL compares or computes is refused for the shape"
+      (doseq [shape [[:enum "a" "b"] :app/word [:maybe [:enum "a" "b"]]]
+              q [{:select [:id] :from [:t] :where [:= :v [:cast "zz" :text]]}
+                 {:select [:id] :from [:t] :where [:> :v "zz"]}
+                 {:select [:id] :from [:t] :where [:= [:upper :v] "ZZ"]}
+                 {:select [:id] :from [:t] :where [:like :v "z%"]}
+                 {:select [[[:coalesce :v "zz"] :x]] :from [:t]}
+                 {:select [[[:case true :v :else "zz"] :x]] :from [:t]}
+                 {:union [{:select [:v] :from [:t]} {:select [["zz" :v]]}]}
+                 {:with [[:c {:select [[[:coalesce :v "zz"] :x]] :from [:t]}]] :select [:x] :from [:c] :where [:in :x ["zz" "a"]]}
+                 {:select [:id] :from [:t] :where [:in :v ["a" "b"]]}]]
+        (is (= [] (:problems (analyze {:s.t/v shape} q))) (pr-str shape q)))
+      (doseq [[q shaped?] [[{:union [{:select [:v] :from [:t]} {:select [["zz" :v]]}]} false]
+                           [{:union [{:select [:v] :from [:t]} {:select [[[:inline "zz"] :v]]}]} false]
+                           [{:union [{:select [:v] :from [:t]} {:select [:v] :from [:t]}]} true]]]
+        (is (= shaped? (= [:enum {:pg/type "text"} "a" "b"] (last (second (:row (analyze {:s.t/v [:enum "a" "b"]} q)))))) (pr-str q)))
+      (let [x (get-in (analyze {:s.t/i [:enum 1 2]} {:select [:id] :from [:t] :where [:= :i :?x]}) [:args :x])]
+        (is (m/validate x 7 {:registry (reg {})}))))
+    (testing "a computed value is typed as the column without a shape is"
+      (let [row #(:row (analyze % {:select [[[:sum :i] :s] [[:avg :i] :g] [[:max :i] :x] [[:+ :i :i] :p] [[:coalesce :i 0] :c]
+                                            [[:upper :v] :u] [[:string_agg :v ","] :j] [[:coalesce :v "zz"] :z]]
+                                   :from [:t]}))]
+        (doseq [i [[:enum 1 2] :app/one-two [:maybe [:int {:min 0}]] nat-int? [:int {:min 0}]]]
+          (is (= (row {}) (row {:s.t/i i :s.t/v :app/word})) (pr-str i)))))
+    (testing "the column itself, read, is of its shape"
+      (doseq [q [{:select [:v] :from [:t]} {:with [[:c {:select [:v] :from [:t]}]] :select [:v] :from [:c]} {:update :t :set {:id 1} :returning [:v]}]]
+        (is (= [:map [:v [:enum {:pg/type "text"} "a" "b"]]] (:row (analyze {:s.t/v [:enum "a" "b"]} q))))))
+    (testing "an enum type's labels stay refused, compared too"
+      (is (= [:enum-literal] (map :kind (:problems (analyze {} {:select [:id] :from [:t] :where [:= :m [:cast "x" :mood]]})))))
+      (is (= [] (:problems (analyze {:s.t/m [:enum "ok"]} {:select [:id] :from [:t] :where [:= :m [:cast "sad" :mood]]})))))
+    (testing "a literal outside the shape, written to the column or equal to it, is a problem that says so"
+      (doseq [shape [[:enum "a" "b"] :app/word [:maybe [:enum "a" "b"]]]
+              q [{:update :t :set {:v "zz"}} {:update :t :set {:v [:lift :zz]}} {:update :t :set {:v [:inline "zz"]}}
+                 {:select [:id] :from [:t] :where [:= :v "zz"]} {:select [:id] :from [:t] :where [:<> "zz" :v]}
+                 {:select [:id] :from [:t] :where [:in :v ["a" "zz"]]} {:select [:id] :from [:t] :where [:= :v [:any [:array ["zz"]]]]}
+                 {:with [[:c {:select [:v] :from [:t]}]] :select [:v] :from [:c] :where [:<> :v "zz"]}]]
+        (is (= [[:enum-literal ["a" "b"]]] (map (juxt :kind :allowed) (:problems (analyze {:s.t/v shape} q)))) (pr-str shape q)))
+      (doseq [shape [[:enum 1 2] :app/one-two :app/deep], q [{:update :t :set {:i 7}} {:select [:id] :from [:t] :where [:= :i 7]}]]
+        (is (= [[:enum-literal [1 2]]] (map (juxt :kind :allowed) (:problems (analyze {:s.t/i shape} q)))) (pr-str shape q))
+        (is (= [] (:problems (analyze {:s.t/i shape} (walk/postwalk-replace {7 2} q))))))
+      (let [ps (:problems (analyze {:s.t/i [:int {:min 0}]} {:select [:id] :from [:t] :where [:= :i -1]}))]
+        (is (= [[:literal-type -1 [:int {:min 0}]]] (map (juxt :kind :value :shape) ps)))
+        (is (= "-1 is no value of i, whose shape (:shapes) is [:int {:min 0}]; write one it takes" (first (h/humanize ps)))))
+      (is (= [] (:problems (analyze {:s.t/n [:enum 1M 2M]} {:update :t :set {:n 1}})))))
+    (testing "an enum type's column of a shape, in strings or keywords, takes its labels"
+      (let [o (assoc o :format {}) data (update-in data [:registry :pg.s/t] conj [:ms [:vector {:pg/type "mood[]"} [:ref :pg.s/mood]]])
+            taken (fn [shapes column vs] (let [r (mr/composite-registry app (pgmalli/registry data {:shapes shapes}))
+                                               x (get-in (h/analyze r {:update :t :set {column :?x}} o) [:args :x])]
+                                           (filter #(m/validate x % {:registry r}) vs)))]
+        (doseq [shape [[:enum "ok"] [:enum :ok]]]
+          (is (= [:ok] (taken {:s.t/m shape} :m [:ok :sad])) (pr-str shape))
+          (is (= [["ok"]] (taken {:s.t/ms [:vector shape]} :ms [["ok"] ["sad"]])) (pr-str shape))
+          (is (= [[] [:enum-literal]] (for [l [:ok :sad]] (map :kind (:problems (analyze {:s.t/m shape} {:update :t :set {:m [:lift l]}}))))) (pr-str shape)))
+        (is (= [] (:problems (analyze {:s.t/v [:enum :a :b]} {:update :t :set {:v [:lift :a]}}))))))
+    (testing "a literal a type compares otherwise than = of Clojure is not held where compared; a real is as the column holds it"
+      (is (= [] (:problems (analyze {:s.t/ci [:enum "a"]} {:select [:id] :from [:t] :where [:= :ci "A"]}))))
+      (is (= [false true] (map #(second (takes? {:s.t/r [:double {:max 0.1}]} :r %)) [0.1M 0M])) "(double 0.1f) is above 0.1"))
+    (testing "what a shape refuses is refused however it is sent"
+      (doseq [[column shape refused taken] [[:v [:not= "a"] ["a" :a] ["b" :b]] [:v [:not [:enum "a"]] ["a" :a] ["b" :b]] [:v :keyword [] ["b" :b]] [:v [:and :keyword [:enum :a :b]] ["c" :c] ["a" :b]] [:v [:fn #{:a}] ["b"] ["a" :a]]
+                                            [:v [:fn #(not= "a" %)] ["a" :a] ["b" :b]]
+                                            [:v [:not= ""] [""] ["b"]] [:m [:not= :ok] [:ok] [:sad]] [:m [:not [:enum :ok]] [:ok] [:sad]]
+                                            [:n [:not= 1M] [1 1M 1.0M] [2 2M]] [:n [:enum 1 2.5M] [2 2.4M] [1 1M 2.5M]] [:n [:not [:enum 1M]] [1 1M] [2 2M]] [:i [:not= 1] [1] [2]] [:i [:and [:> 10] [:< 100] [:not= 50]] [50 10 100] [49 11]] [:id [:< 0] [Long/MAX_VALUE] [Long/MIN_VALUE]]
+                                            [:n [:and [:> 1] [:< 10] [:not= 5M]] [5 5M 1 10] [4 6M]] [:n [:and [:> 1.2M] [:< 1.4M] [:not= 1.3M]] [1.3M] [1.31M]]
+                                            [:d [:and [:>= 0.5] [:<= 0.6] [:not= 0.55]] [0.55] [0.56]] [:v [:fn #(and (= 5 (count (name %))) (not= "admin" %))] ["admin" :admin] ["guest"]] [:i [:>= 0.5] [0] [1]]
+                                            [:nn [:<= 10] [10.005M 11] [10.004M 10]] [:nn [:> 0] [0.004M 0] [0.005M 1]]]
+              :let [r (reg {(keyword "s.t" (name column)) shape})
+                    x (get-in (h/analyze r {:update :t :set {column :?x}} (assoc o :format {})) [:args :x])
+                    literal #(map :kind (:problems (h/analyze r {:update :t :set {column [:lift %]}} o)))]]
+        (is (= [] (filter #(m/validate x % {:registry r}) refused)) (pr-str column shape))
+        (is (= taken (filter #(m/validate x % {:registry r}) taken)) (pr-str column shape))
+        (is (every? seq (map literal refused)) (pr-str column shape))
+        (is (every? empty? (map literal taken)) (pr-str column shape)))
+      (doseq [[shape refused taken] [[[:vector [:maybe [:int {:min 0}]]] [[-1]] [[1] [nil 1] []]] [[:vector {:min 2} [:not= 1M]] [[1 2] [2]] [[2 3]]] [[:vector [:>= 0]] [[1 -1]] [[1 2]]]]
+              :let [r (pgmalli/registry (update-in data [:registry :pg.s/t] conj [:na [:vector {:pg/type "numeric[]"} [:maybe 'decimal?]]]) {:shapes {:s.t/na shape}})
+                    x (get-in (h/analyze r {:update :t :set {:na :?x}} (assoc o :format {})) [:args :x])]]
+        (is (= taken (filter #(m/validate x (mapv (fn [n] (some-> n bigdec)) %) {:registry r}) (concat refused taken))) (pr-str shape)))
+      (is (= [:literal-type] (map :kind (:problems (analyze {:s.t/nn [:<= 10]} {:select [:id] :from [:t] :where [:= :nn 10.004M]})))) "compared, it is not rounded")
+      (is (= [[:literal-type] [:literal-type] []] (for [v [-1 -1M 1]] (map :kind (:problems (analyze {:s.t/i [:int {:min 0}]} {:update :t :set {:i [:inline v]}})))))))
+    (testing "rows computed or of another table are of no shape"
+      (let [q {:with-recursive [[:c {:union-all [{:select [:i] :from [:t]} {:select [[[:+ :i 1] :i]] :from [:c] :where [:< :i 10]}]}]]
+               :select [:i] :from [:c] :where [:= :i 7]}
+            {:keys [row problems]} (analyze {:s.t/i [:enum 1 2]} q)]
+        (is (= [] problems))
+        (is (= :int (shape/head (shape/non-null (last (second row)))))))
+      (let [r (pgmalli/registry (assoc-in data [:registry :pg.s/t2] [:map {:pg/table "s.t2"} [:v [:string {:pg/type "text"}]]]) {:shapes {:s.t/v [:enum "a"]}})]
+        (is (= [] (:problems (h/analyze r {:select [:v] :from [:t] :full-join [:t2 [:using :v]] :where [:= :v "zz"]} o))))))
+    (testing "an argument held to a shape is described by it"
+      (is (= "text: a | b" (pgmalli/describe (reg {}) (get-in (analyze {:s.t/v [:enum "a" "b"]} {:update :t :set {:v :?x}}) [:args :x])))))
+    (testing "generated rows are of the shape"
+      (doseq [[column shapes] {:i [[:enum 1 2] :app/one-two [:>= 1] [:int {:min 0}] [:and [:>= 1] [:<= 20]] :any [:not= 3] [:or [:= 1] [:= 7]] [:and [:or [:= 3] [:= 4]] [:> 3]]]
+                               :n ['decimal? [:and 'decimal? [:>= 0]] [:and [:>= 0M] [:<= 100M]] [:enum 1M 2.5M]]
+                               :nn [[:and 'decimal? [:>= 0]] [:>= 0]]
+                               :r [[:double {:min 0 :max 9}] [:double {:min 0.1 :max 0.2}] [:fn #(>= % 0)] [:enum 0.5]]
+                               :d [[:double {:min 0.1 :max 0.2}] [:>= 0]]
+                               :v [:keyword [:enum "a" "b"] [:enum :a :b] [:not= ""] [:and :string [:fn #(< (count %) 9)]]]
+                               :a [[:vector {:min 1} [:int {:min 0 :max 9}]] [:fn seq]]
+                               :m [[:enum "ok"] [:enum :ok]]
+                               :da (let [d #(java.time.LocalDate/parse %)] [[:time/local-date {:min (d "2030-01-01")}] [:time/local-date {:max (d "2020-01-01")}] [:time/local-date {:min (d "2026-01-01") :max (d "2026-01-02")}]])}
+              shape shapes, format [{} {:inline true}]
+              :let [o (assoc o :format format)
+                    data (update-in data [:registry :pg.s/t] (fn [t] [:map (second t) (first (filter #(and (vector? %) (= column (first %))) t))]))
+                    r (mr/composite-registry app (pgmalli/registry data {:shapes {(keyword "s.t" (name column)) shape}}))
+                    s (h/set-schema r :t o)]
+              s [s (h/values-schema r :t o)]
+              :when (not (and (#{:a :da} column) (:inline format))) ; :inline writes no literal of an array or a date
+              seed (range 15)]
+        (is (m/validate s (mg/generate s {:registry r :seed seed}) {:registry r}) (pr-str column shape format))))))

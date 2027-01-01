@@ -16,5 +16,6 @@
         (t/test-vars (filter (comp :test meta) (vals (ns-interns 'pgmalli.honeysql-test))))))
     (dosync (ref-set t/*report-counters* counters))
     (is (< 1000 (count @results)))
-    (let [unread (remove #(= % (try (edn/read-string (pr-str %)) (catch Exception _ ::unreadable))) @results)]
+    (let [unread (remove #(or (some fn? (tree-seq coll? seq %)) ; a shape's own predicate
+                              (= % (try (edn/read-string (pr-str %)) (catch Exception _ ::unreadable)))) @results)]
       (is (empty? unread) (pr-str (first unread))))))

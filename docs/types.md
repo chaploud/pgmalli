@@ -19,7 +19,8 @@ For a schema `public`:
 A row schema checks one row. PRIMARY KEY, UNIQUE and FOREIGN KEY hold across rows, and no
 schema checks them.
 
-A CHECK is no part of a schema: the database checks it, so a row a CHECK refuses validates.
+A CHECK is no part of a schema: the database checks it, so a row a CHECK refuses validates. A
+schema you write for the same rule is [compared with it](../README.md#checks).
 The same holds for a domain's CHECK, a partition's bounds and the length or scale of a type
 (`varchar(n)`, an array's elements' too, `numeric(p, s)`).
 
@@ -59,6 +60,7 @@ Column schemas carry where they came from:
 | `:pg/type` | the column's type, as PostgreSQL prints it, without its length (`"character varying"`) |
 | `:pg/domain` | the domain the column is declared of (`"email"`), or `"email[]"` for an array of it; a domain of another schema schema-qualified |
 | `:pg/max-length` | `n` of a `varchar(n)`, `char(n)`, `bit(n)` or `bit varying(n)`, which values generate within |
+| `:pg/shape-of` | the column's own schema, where a [shape](../README.md#column-shapes) stands in for it: in a registry made with `:shapes`, never in the file |
 | `:pg/precision`, `:pg/scale` | `p` and `s` of a `numeric(p, s)`, which values generate within |
 | `:pg/default` | a literal, or `{:sql "now()"}`, the default expression's SQL as the database prints it |
 | `:default` | malli's default, for a literal default |

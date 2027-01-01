@@ -710,7 +710,8 @@ pgmalli reports or refuses some of what PostgreSQL runs, where it is almost alwa
 Write the query so PostgreSQL's reading is explicit instead. The rules on what an argument takes
 hold for a literal HoneySQL sends as a parameter (a number, a string, `[:lift v]`) too, which
 PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:inline "s"]`) or sent untyped
-(`[:lift :kw]`) is held to an enum's labels alone, as PostgreSQL reads it through the type's input.
+(`[:lift :kw]`) is held to an enum's labels and a column's [shape](#stricter-shape) alone, as
+PostgreSQL reads it through the type's input.
 
 - <a id="stricter-assignment"></a>An argument takes what PostgreSQL converts implicitly, not all it converts: a cast
   PostgreSQL makes on assignment alone changes the value without a word (a `Double` or a
@@ -725,6 +726,17 @@ PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:i
   `Boolean`, or a `Long`. Nor a value other than a string to a `text` or a `bytea` column, which
   PostgreSQL stores as the value's JSON text (`1` as `"1"`, an object as `{"a": 1}`), or as that
   text's bytes: send a string, or the column a `jsonb` one.
+- <a id="stricter-shape"></a>An argument or a literal written to a column you gave a
+  [shape](../README.md#column-shapes) is a value of the shape, which PostgreSQL knows nothing of;
+  one of another class than the column is read as (a `Long` to a `numeric` column) is one once
+  converted, and a shape of another class alone (keywords for a `text` column) takes the value as
+  that class. A value pgmalli does not convert (an `Instant`, a `PGobject`) is not held to it. So
+  is a literal equal to the column itself (`=`, `<>`, `IN`, `IS DISTINCT FROM`, each element of
+  `[:any [:array [...]]]`), which matches no row of the shape: a misspelt choice; not of a
+  `character(n)` or `citext` column, whose `=` takes other texts as equal. To look for a
+  row outside the shape, cast the literal, `[:= :status [:cast "old" :text]]`. An argument
+  compared with the column is of the database's type, but with a json or jsonb column, whose
+  shape it is held to.
 - An argument compared with a column does not take nil, unless the query also tests it for NULL
   ([compare NULL in the query body](#the-types-of-the-arguments)).
 - An argument `INSERT INTO t (cols) SELECT` writes to a `NOT NULL` column does not take nil, nor
@@ -797,7 +809,8 @@ PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:i
 
 - A write to a view PostgreSQL cannot update (one with an aggregate, a join, DISTINCT ...): it
   is typed as a table's.
-- What [types.md](types.md#names-in-the-registry) leaves to the database: a CHECK and the like.
+- What [types.md](types.md#names-in-the-registry) leaves to the database: a CHECK and the like
+  ([comparing a CHECK](../README.md#checks) with a schema of yours needs the database).
 - A search path other than `pg_catalog` and then `:schema` (one naming `pg_catalog` later, or
   several schemas): a call resolves as under that one. A cast the application defines
   (`CREATE CAST`), and an extension's type's category, are not read: a call whose argument is of

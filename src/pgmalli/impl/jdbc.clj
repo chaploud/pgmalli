@@ -493,7 +493,7 @@
   "read-type of a column schema (without NULL) under the one reading. opts (a write type's) are
    not read: the arguments are column-write-type's."
   [schemas s _opts]
-  (keyword-labels schemas (column-read-type* s false)))
+  (keyword-labels schemas (column-read-type* (shape/without-prop s :pg/shape-of) false)))
 
 (defn- column-write-type*
   "write-type of a column schema (without NULL) of a registry's schemas."

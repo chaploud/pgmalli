@@ -223,6 +223,69 @@
 
 (def ^:private gen-keys [:gen/min :gen/max :gen/schema :gen/elements :gen/fmap :gen/gen])
 
+(declare generated-values)
+
+(defn- generates?
+  "Whether shape s, of the registry's schemas, tells of itself what to generate: not a bound or a
+   predicate, which the column's type is generated within."
+  [schemas s]
+  (let [s (if (malli.core/schema? s) (malli.core/form s) s)
+        target #(some->> (get schemas %) (generates? (dissoc schemas %)))]
+    (cond (some #(= "gen" (namespace %)) (keys (shape/props s))) true
+          (= :ref (shape/head s)) (target (last s))
+          (qualified-keyword? s) (if (contains? schemas s) (target s) true)
+          (#{:and :maybe :schema :vector :sequential} (shape/head s)) (generates? schemas (first (shape/entries s)))
+          (= :or (shape/head s)) (every? #(generates? schemas %) (shape/entries s))
+          :else (not (#{:fn :not :not= :> :>= :< :<= :any :some} (shape/head s))))))
+
+(defn- generated-within
+  "Column schema base generated within the bounds shape, no generator of its own, sets a number."
+  [base shape]
+  (let [bounds (for [b (if (= :and (shape/head shape)) (shape/entries shape) [shape])
+                     :let [n (when (vector? b) (last b)) k ({:> :gen/min :>= :gen/min :< :gen/max :<= :gen/max} (shape/head b))]
+                     :when (and k (number? n))]
+                 [k n])
+        {lo :min hi :max} (case (shape/head base)
+                            :pg/integer {:min Integer/MIN_VALUE :max Integer/MAX_VALUE}
+                            :pg/smallint {:min Short/MIN_VALUE :max Short/MAX_VALUE}
+                            (shape/props base))
+        within? #(and (or (nil? lo) (<= lo %)) (or (nil? hi) (<= % hi)))
+        as ({:pg/integer long :pg/smallint long :int long :double double} (shape/head base))]
+    (if as
+      (shape/merge-props (if (= :double (shape/head base)) base [:int (into {} (filter val) {:min lo :max hi})])
+                         (into {} (for [[k n] bounds :when (within? n)] [k (as n)])))
+      base)))
+
+(defn- own-held?
+  "Whether t is an alternative args/held-to-shape holds to a shape, of its column's own kind."
+  [t]
+  (when (:pg/held (shape/props t))
+    (let [[a [_ _ own]] (shape/entries t)]
+      (if (= :vector (shape/head own)) (= :pg/array (shape/head a)) (= (shape/value-kind own) (shape/value-kind a))))))
+
+(defn- held-values
+  "t, an alternative args/held-to-shape holds to the shape of column schema own, generated as the
+   shape generates, or as the column's type within it; one of another kind than the column's, as
+   generated without the shape, and of it."
+  [r own t]
+  (let [[a [_ _ base-data held :as by-shape]] (shape/entries t)
+        base (shape/non-null (shape/database-type own))
+        kind (shape/value-kind base-data)
+        array? (= :vector (shape/head base-data))
+        text #(if (keyword? %) (accept/sent-text %) %)
+        class (cond (= :enum kind) (if (some string? (shape/entries a)) text keyword)
+                    array? #(if (sequential? %) (mapv text %) %)
+                    (= :string kind) text
+                    (types/single-precision? (shape/type-name (shape/column-props base))) float)
+        unshaped (generated-values r base a)
+        from (if (and unshaped (own-held? t))
+               (let [shaped (shape/without-prop own :pg/shape-of)]
+                 [:any (cond-> {:gen/schema (if (generates? (::query/schemas r) shaped) shaped (generated-within base held))} class (assoc :gen/fmap class))])
+               ;; a number of another class: the column's own alone is generated
+               (when-not (#{:int :double 'decimal?} kind) unshaped))]
+    (when from
+      (shape/merge-props (shape/without-prop t :gen/elements) {:gen/schema [:and from a by-shape]}))))
+
 (defn- generated-values
   "t, where a value of column schema own goes, without the values malli generates nothing the one
    sending sends of: a predicate of no :gen/ property (a class alone, a PGobject; what
@@ -237,9 +300,14 @@
   [r own t]
   (let [h (shape/head t)
         own (shape/non-null own)
+        ;; a shape of any value tells nothing
+        own (if (query/untyped? own) (shape/database-type own) own)
         hints (select-keys (shape/props own) gen-keys)
         k (shape/kind t)]
-    (cond ;; a shape's reference to a schema of the user's registry, inlined in t: generated
+    (cond ;; what args/held-to-shape holds to the column's shape: as it says, or as the column's own type
+          ;; within the shape
+          (:pg/held (shape/props t)) (held-values r own t)
+          ;; a shape's reference to a schema of the user's registry, inlined in t: generated
           ;; as that schema generates (portable-data drops its hints)
           (and (= :ref (shape/head own)) (not (shape/generated-name? (last own)))
                (some->> (get (::query/schemas r) (last own)) shape/kind (= (shape/kind t))))
@@ -260,10 +328,11 @@
           nil
           ;; of alternatives one of which is any value, the type is untold: none generated
           (= :or h) (when-not (some #(#{:any :some} (shape/head %)) (shape/alternatives t))
-                      (some-> (seq (keep #(generated-values r own %) (shape/alternatives t))) (shape/either t)))
+                      (let [as (shape/alternatives t)]
+                        (some-> (seq (keep #(generated-values r own %) (or (seq (filter own-held? as)) as))) (shape/either t))))
           ;; of another kind than own's, a check malli generates for by retrying may never hold (a
           ;; BigDecimal of scale 0): its own kind's values are generated
-          (and (= :and h) (not= k (shape/kind own)) (some #(#{:fn :pg/is :pg/keyword-text} (shape/head %)) (rest (shape/entries t)))) nil
+          (and (= :and h) (not= k (shape/kind own)) (some #(#{:fn :pg/is :pg/written-as} (shape/head %)) (rest (shape/entries t)))) nil
           (= :and h) (when-let [b (generated-values r own (shape/and-base t))] (shape/update-and-base t (constantly b)))
           (= :pg/array h)
           ;; of elements but NULL, an array of NULLs alone telling nothing of its type
@@ -487,12 +556,14 @@
                          (if (and (nil? (types/entry type)) (re-matches #"[A-Za-z_][\w-]*" value))
                            (pr-str [:lift (keyword value)])
                            (syntax/cast-form (shown value) type))))
-   :literal-type (fn [{:keys [function column value sent type]}]
+   :literal-type (fn [{:keys [function column value sent type shape]}]
                    (let [to (if column (str "column " (column-name column)) function)
                          ;; a value of no literal syntax (an Instant) by its class
                          printed? (or (string? value) (number? value) (boolean? value) (coll? value) (uuid? value))
                          x (if printed? (shown value) (str "<the " (.getSimpleName (class value)) ">"))]
                      (cond
+                       shape
+                       (str x " is no value of " (column-name column) ", whose shape (:shapes) is " (pr-str shape) "; write one it takes")
                        (and (not sent) (= :unknown (jdbc/sent-type value {})) (not type))
                        (str (shown value) (if to (str " goes to " to) " is sent") " as an array literal, untyped, whose type "
                             (or to "PostgreSQL") " cannot tell: cast it, [:cast " (shown [:lift value]) " [:raw \"bigint[]\"]], of its type")
@@ -505,10 +576,9 @@
                        (not sent)
                        (str (shown value) (if to (str " goes to " to " as a parameter") " is sent as a parameter") ", which pgjdbc sends no " (.getSimpleName (class value))
                             " as; send a vector (an array) or a map (jsonb)")
-                       ;; of the type taken, out of the values the schema holds it to (a column's shape)
+                       ;; of the type taken, past its range
                        (= sent type)
-                       (str (shown value) " goes to " to " as " sent ", its own type, but is none of the values its schema takes"
-                            " (a column's shape, a range): write one it takes")
+                       (str (shown value) " goes to " to " as " sent ", its own type, but is none of the values its schema takes: write one it takes")
                        :else
                      (str (if printed? (shown value) (str "a " (.getName (class value)) " (" value ")")) " goes to " to " as a parameter, which pgjdbc sends as " sent ", a type " to
                           " takes there through no implicit conversion; "

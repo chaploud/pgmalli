@@ -77,12 +77,12 @@
 
 (defn- text-held
   "Alternative a of a value sent untyped, as its text (a keyword's, :n/a as n/a), held to what own,
-   a column's type, takes of a string where a shape or a domain checks it ([:and :string
-   ...]), or a \"char\" its one byte: the text is the value the column gets."
+   a column's type, takes of a string where its type checks it ([:and :string ...]), or a
+   \"char\" its one byte: the text is the value the column gets."
   [a own]
   (let [checked (filter #(and (or (#{:and :re} (shape/head %)) (:pg/one-byte (shape/props %))) (= :string (shape/value-kind %))) (shape/alternatives (shape/non-null own)))]
     (if (and (seq checked) (= :keyword (shape/kind a)))
-      [:and a [:pg/keyword-text {:error/message "should be a keyword whose text the column's string takes"} (shape/either checked nil)]]
+      [:and a [:pg/written-as {:pg/type "text"} :string (shape/either checked nil)]]
       a)))
 
 (defn- arrays-sent
@@ -319,9 +319,68 @@
                      :else (jdbc/inline-none "sql/format's :inline writes a value of this type as no literal: send a string, a number or a boolean"))]
       (if (shape/maybe? t) [:maybe kept] kept))))
 
+(defn- narrower
+  "Schema a of bounds held to b's too, of one head and of bounds alone."
+  [a b]
+  (let [[p q] (map #(or (shape/props %) {}) [a b])
+        least (fn [f k] (some->> (keep k [p q]) seq (apply f)))
+        lo (least max :min)
+        hi (least min :max)]
+    (shape/merge-props (shape/merge-props a (dissoc q :min :max)) (cond-> {} lo (assoc :min lo) hi (assoc :max hi)))))
+
+(defn- column-data
+  "Column schema s as malli's default registry reads it, without NULL, as neither read nor written."
+  [registry s opts]
+  (query/driver-schema registry (fn [_ x _] x) s opts))
+
+(defn- shape-data
+  "The shape of column schema s as column-data gives it, without what the database says of the column."
+  [registry s opts]
+  (let [t (column-data registry s opts)]
+    (reduce shape/without-prop t (filter #(= "pg" (namespace %)) (keys (shape/props t))))))
+
+(defn- written-as-shape
+  "[:pg/written-as ...] of the values column schema s, of a shape, takes of any class, rounded to its
+   scale where written?: what is compared with it is not."
+  [registry s written? opts]
+  (let [own (shape/database-type s)
+        type (query/slot-type registry own)
+        scale (when written? (:pg/scale (shape/column-props own)))]
+    [:pg/written-as (cond-> {:pg/type (if (string? type) type "text")} scale (assoc :pg/scale scale)) (column-data registry own opts) (shape-data registry s opts)]))
+
+(defn- held-to-shape
+  "Type t of an argument written to a column a shape of the application's narrows, s its column
+   schema: each alternative held to the shape, [:and {:pg/held true} a written-as-shape], but a
+   PGobject, whose text pgmalli does not read; one of labels generated as the shape's."
+  [registry t s opts]
+  (let [held (shape-data registry s opts)
+        by-shape (written-as-shape registry s true opts)
+        bounds? #(and (#{:int :double :string} (shape/head %)) (empty? (when (vector? %) (shape/entries %))))
+        labels (when (= :enum (shape/head held)) (shape/entries held))]
+    (if (or (query/untyped? t) (query/untyped? held))
+      t
+      (shape/either
+       (for [a (shape/alternatives t)]
+         (cond (= :pg/instance (shape/head a)) a
+               (and (= (shape/head a) (shape/head held)) (bounds? a) (bounds? held)) (narrower a held)
+               :else (let [made (distinct (keep (case (shape/value-kind a)
+                                                  :enum (let [listed (set (shape/entries a))] #(or (listed %) (listed (if (keyword? %) (accept/sent-text %) (when (string? %) (keyword %))))))
+                                                  :string #(if (keyword? %) (accept/sent-text %) (when (string? %) %))
+                                                  :keyword #(when (or (keyword? %) (string? %)) (keyword %))
+                                                  :int #(when (int? %) %)
+                                                  (constantly nil))
+                                                labels))]
+                       [:and (cond-> (assoc (select-keys (shape/column-props s) [:pg/type]) :pg/held true)
+                               (seq made) (assoc :gen/elements (vec made)))
+                        a by-shape])))
+       t))))
+
 (defn- accepted-type-of [registry s held-in opts]
-  (cond-> (accepted-type* registry s held-in opts)
-    (:inline (:format opts)) (inline-only held-in opts)))
+  (let [t (cond-> (accepted-type* registry (shape/database-type s) held-in opts)
+            (:inline (:format opts)) (inline-only held-in opts))]
+    (if (and (#{:assign :json} held-in) (:pg/shape-of (shape/column-props s)))
+      (held-to-shape registry t s opts)
+      t)))
 
 (defn accepted-type
   "accepted-type*; under sql/format's :inline, the values it writes as a literal alone. Once per
@@ -349,7 +408,7 @@
    of no HoneySQL syntax (an Instant, a UUID), bare or [:lift v] (HoneySQL sends it as a
    parameter, sql/format's :inline aside), a boolean (bare, HoneySQL writes TRUE or FALSE),
    [:lift :kw] (sent untyped as its text, :text, :ns/a's ns/a), [:lift coll] (a map or a vector,
-   sent as the one sending sends its class: jsonb), or [:inline s] (written into the SQL,
+   sent as the one sending sends its class: jsonb), or [:inline v] (written into the SQL,
    :inline); nil for another x (a bare keyword is a column)."
   [x]
   (let [v (when (and (vector? x) (= 2 (count x))) (second x))
@@ -358,7 +417,7 @@
           (= :lift (when (vector? x) (first x)))
           (cond (or (value? v) (coll? v)) {:value v}
                 (keyword? v) {:value v :text (accept/sent-text v)})
-          (and (= :inline (when (vector? x) (first x))) (string? v)) {:value v :inline true})))
+          (and (= :inline (when (vector? x) (first x))) (value? v)) {:value v :inline true})))
 
 (defn- literal-key
   "The key of literal x at a position, with where it goes (:column, :function, :schema) for the
@@ -393,10 +452,16 @@
   (for [[op side value chain] (syntax/comparison-sides ps)
         :let [x (array-arg value)
               [k elements?] (if x [x false] (value-arg registry chain value))
-              lits (when-not k (compared-literals op value (:inline (:format opts))))]
+              lits (when-not k (compared-literals op value (:inline (:format opts))))
+              ;; equal to a column itself, a literal is one of its values: of its shape, but of a type
+              ;; whose = takes other texts as equal (case, trailing spaces)
+              equal? (or (syntax/in-ops op) (syntax/distinct-ops op) (#{:= :<> :not= :!=} op))]
         :when (or (seq lits) (and k (not (and elements? (or (syntax/in-ops op) (second (value-arg registry chain side)))))))
         entry (if (seq lits)
-                (let [s (query/side-schema registry chain side opts)]
+                (let [s (query/side-schema registry chain side opts)
+                      s (or (when (and equal? (syntax/column-keyword? side) (not (#{"citext" "character"} (shape/type-name (shape/column-props s)))))
+                              (query/own-values-schema registry chain side))
+                            s)]
                   ;; a LIKE pattern is no value of the column: its type alone, no labels
                   (for [l lits :when s] [(literal-key l {:column side :function (name op) :context :compare :schema (when-not (syntax/like-ops op) s)})
                                          (compared-arg-type registry chain side opts)]))
@@ -774,16 +839,27 @@
     (boolean (and (some? value) (not inline) (not (:inline (:format opts))) (= :unknown (jdbc/sent-type value opts))
                   (or (vector? value) (seq? value) (set? value)) (not (accept/jsonb? value))))))
 
+(defn- of-shape?
+  "The predicate of the values column schema s, of a shape, takes (written-as-shape), true where malli
+   cannot tell."
+  [registry s written? opts]
+  (let [valid? (try (m/validator (written-as-shape registry s written? opts) (malli-options registry)) (catch Exception _ any?))]
+    #(try (valid? %) (catch Exception _ true))))
+
 (defn- literal-problem
   "The problem of literal x where a value of type t goes (an argument there takes t), of a column
    or expression of schema s: outside an enum's labels however it is sent, an :enum-literal;
    sent typed where an argument there would refuse it, an :uncast-string for a string, a
    :literal-type otherwise. A literal written into the SQL or sent untyped is held to the labels
    alone, as PostgreSQL reads it as the type's input, but an array literal (a vector, a set),
-   which the input of an array type alone reads."
+   which the input of an array type alone reads. Of a column of a shape, s, outside the shape
+   however it is sent: an :enum-literal of an enum's, else a :literal-type with the :shape."
   [registry {x ::literal :keys [column type function context] s :schema} t opts]
   (let [{:keys [value text]} (literal x)
-        labels (some->> s (query/enum-values registry))
+        shaped (when (:pg/shape-of (some-> s shape/column-props)) s)
+        unshaped? (and shaped (not ((query/once registry of-shape? shaped (= :assign context) opts) value)))
+        s (some-> s shape/database-type)
+        labels (some->> (if unshaped? shaped s) (query/enum-values registry))
         ;; of a type pgmalli does not type, an argument takes any value: whether its slot takes a String
         slot (when (and s context (query/untyped? (shape/non-null t))) (query/slot-type registry s))
         refused? (if slot
@@ -793,8 +869,11 @@
           (and (coll? value) (not (:inline (:format opts))) (nil? (jdbc/sent-type (syntax/given value) opts)))
           (cond-> {:kind :literal-type :function function :value value :sent nil}
             (= :assign context) (assoc :column column))
-          (and labels (not (coll? value)) (not (some #{(or text value)} labels)))
+          (and labels (not (coll? value)) (or unshaped? (not (some #{(or text value)} labels))))
           (cond-> {:kind :enum-literal :value value :allowed labels} column (assoc :column column) type (assoc :type type))
+          unshaped?
+          {:kind :literal-type :function function :column column :value value :sent (literal-sent-type x opts)
+           :type (query/cast-type-name s opts) :shape (shape-data registry shaped opts)}
           ;; an array literal sent untyped too, which no type's input but an array's reads
           (and (or (sent-typed? x opts) (and (coll? value) (not (:inline (:format opts))))) refused?)
           (let [u (when (and s (string? value)) (uncast-type registry s opts))]

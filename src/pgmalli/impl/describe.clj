@@ -98,6 +98,9 @@
                       (if (and (vector? target) (= :enum (first target)))
                         (str (or (type-label p) "enum") ": " (str/join " | " (shape/entries target)))
                         (or (type-label p) (describe schemas (last s)))))
+      ;; held to a column's shape: the values it lists, else the type
+      (:pg/held p) (let [listed (last (last children))]
+                     (if (= :enum (shape/head listed)) (describe schemas (shape/merge-props listed (select-keys p [:pg/type]))) (describe schemas (first children))))
       (= :and head) (if (:pgmalli/uses p)
                       (str/join " & " (map #(let [d (describe schemas %)] (if (string? d) (str "(" d ")") (pr-str d))) children))
                       (or (type-label p) (describe schemas (first children))))

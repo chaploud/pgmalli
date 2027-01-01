@@ -217,15 +217,94 @@
                 :type-properties (cond-> {} (= :nan-or-infinite k) (assoc :gen/gen (gen/return ##NaN)))
                 :min 0 :max 0})}))
 
-(def ^:private keyword-text-schema
-  "[:pg/keyword-text t]: a keyword whose text, as the one sending sends it (accept/sent-text), t
-   takes."
+(defn- rounded
+  "BigDecimal d to scale s, half away from zero as PostgreSQL rounds a numeric; its zeros of a great
+   exponent (1e999999999M, 1e-999999999M) not written out."
+  [^java.math.BigDecimal d s]
+  (cond (<= (.scale d) s) d
+        (neg? (+ (- (.precision d) (.scale d)) s)) 0M
+        :else (.setScale d (int s) java.math.RoundingMode/HALF_UP)))
+
+(defn- column-value
+  "Value v as a column of :pg/type t (\"x[]\" an array), of :pg/scale where it is rounded to one, holds
+   it once written, in the class the one reading reads: a keyword its text, a number the type's; v
+   itself where pgmalli does not tell."
+  [{t :pg/type s :pg/scale :as column} v]
+  (cond (or (sequential? v) (and (types/element t) (some-> v class .isArray)))
+        (mapv #(column-value (if (sequential? %) column (update column :pg/type (fn [t] (or (types/element t) t)))) %) v)
+        (keyword? v) (accept/sent-text v)
+        (and (char? v) (accept/string-type? t)) (str v)
+        (not (number? v)) v
+        (and (float? v) (or (Double/isNaN (double v)) (Double/isInfinite (double v)))) (double v)
+        ;; a double's half to even
+        (accept/integer-type? t) (let [d (rounded (bigdec (if (float? v) (Math/rint (double v)) v)) 0)]
+                                   (if (< 20 (- (.precision d) (.scale d)))
+                                     v
+                                     (let [n (bigint d)] (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))))
+        (= "numeric" t) (cond-> (bigdec v) s (rounded s))
+        (types/single-precision? t) (double (float v))
+        (accept/number-type? t) (double v)
+        :else v))
+
+(defn- leaves
+  "x, or a sequential x of any depth, with f of each of its values but nil."
+  [f x]
+  (if (sequential? x) (mapv #(leaves f %) x) (some-> x f)))
+
+(defn- beside
+  "[f ...], f of a number of class as giving another near it, where a shape of bounds takes one."
+  [as & steps]
+  (for [d steps] (fn [n] (if (and (decimal? n) (< 100 (abs (.scale ^java.math.BigDecimal n)))) n (as (+' n d))))))
+
+(defn- classes
+  "What a text or a number of a column may be written as in a shape: [f g ...], f of a value read
+   giving it in the class, identity where column-value gives it so, nil for one the class has none
+   of; each g of that one giving another of the class, which tells whether a shape takes any: near
+   it, or one no shape lists by chance. The class a column of type t is read in, labels? its
+   enum's, is first."
+  [t labels?]
+  (let [texts [identity (constantly "pgmalli probe") (constantly "~~") #(apply str (repeat (count %) "x"))]
+        keywords [keyword (constantly :pgmalli-probe) (constantly :-)]
+        numbers (fn [f as & near] (into [f (constantly (as 7919)) (constantly (as -7919)) (constantly (as 0.125M))] (apply beside as near)))
+        longs (numbers #(when (and (< -1e18 (double %) 1e18) (== % (long %))) (long %)) unchecked-long 1 -1)
+        doubles (numbers double double 1 -1 0.01 -0.01)
+        floats (numbers float float 1 -1 0.01 -0.01)
+        decimals (numbers #(when (Double/isFinite (double %)) (bigdec %)) bigdec 1M -1M 0.01M -0.01M)
+        t (or (types/element t) t)]
+    (cond (accept/integer-type? t) [(assoc longs 0 identity) decimals doubles]
+          (= "numeric" t) [(assoc decimals 0 identity) longs doubles]
+          (types/single-precision? t) [floats doubles decimals longs]
+          (accept/number-type? t) [(assoc doubles 0 identity) decimals longs]
+          labels? [keywords texts]
+          :else [texts keywords])))
+
+(def ^:private written-as-schema
+  "[:pg/written-as {:pg/type t} own s]: a value s takes as a column of type t holds it
+   (column-value), in the class the column is read in; where s takes none of that class (a keyword
+   listed for a text column, a long for a numeric one), in the first it takes. One that is then no
+   value of own, the column's own schema (an Instant, a string its input reads), passes: pgmalli
+   tells not what the column holds. Each innermost row of a multi-dimensional array is taken as an
+   array."
   (m/-simple-schema
-   {:type :pg/keyword-text
-    :compile (fn [_ [t] options]
-               (let [valid? (m/validator t options)]
-                 {:pred #(and (keyword? %) (valid? (accept/sent-text %)))
-                  :min 1 :max 1}))}))
+   {:type :pg/written-as
+    :compile (fn [column [own s] options]
+               (let [own? (m/validator own options)
+                     valid? (m/validator s options)
+                     classes (classes (:pg/type column) (= :enum (m/type (m/schema own options))))
+                     classed? #(or (string? %) (number? %))
+                     takes? (fn [x]
+                              (loop [[[as & others] & more] classes]
+                                (let [same? (identical? identity as)
+                                      v (if same? x (leaves #(if (classed? %) (as %) %) x))]
+                                  (cond (valid? v) (or same? (= (leaves some? v) (leaves some? x)))
+                                        (or (empty? more) (some (fn [g] (valid? (leaves #(if (or (classed? %) (keyword? %)) (g %) %) v))) others)) false
+                                        :else (recur more)))))
+                     holds? (fn holds? [x] (if (and (sequential? x) (some sequential? x))
+                                             (every? holds? (remove nil? x))
+                                             (or (not (own? x)) (takes? x))))]
+                 {:pred (fn [v] (holds? (column-value column v)))
+                  :type-properties {:error/message (str "should be a value of the column's shape, " (pr-str (m/form s options)))}
+                  :min 2 :max 2}))}))
 
 (def ^:private whole-schema
   "[:pg/whole {:pg/class n :min lo :max hi}]: a whole number of the class named n (a BigInt, a
@@ -262,4 +341,4 @@
          {:re re-schema :string string-schema :double double-schema :pg/bytes bytes-schema
           :pg/smallint smallint-schema :pg/integer integer-schema :pg/array array-schema
           :pg/class class-schema :pg/instance instance-schema :pg/is is-schema
-          :pg/keyword-text keyword-text-schema :pg/whole whole-schema}))
+          :pg/written-as written-as-schema :pg/whole whole-schema}))

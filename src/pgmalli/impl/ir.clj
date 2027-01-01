@@ -37,6 +37,12 @@
   (slurp (or (io/resource "pgmalli/ir.sql")
              (error/fail! :pgmalli.error/fault "pgmalli/ir.sql is not on the classpath: the pgmalli jar or its resources path is incomplete; reinstall pgmalli"))))
 
+(defn literal
+  "Text s as an SQL literal."
+  [s]
+  ;; E'': a backslash is an escape whatever standard_conforming_strings says
+  (str "E'" (-> s (str/replace "\\" "\\\\") (str/replace "'" "''")) "'"))
+
 (defn- jdbc-sql
   "ir.sql with its psql variables written in: :\"schema\" an identifier, :'schema' a literal."
   [schema]
@@ -44,8 +50,7 @@
   (str/replace (query-sql) #":\"schema\"|:'schema'"
                #(if (= % ":\"schema\"")
                   (str "\"" (str/replace schema "\"" "\"\"") "\"")
-                  ;; E'': a backslash is an escape whatever standard_conforming_strings says
-                  (str "E'" (-> schema (str/replace "\\" "\\\\") (str/replace "'" "''")) "'"))))
+                  (literal schema))))
 
 (defn- target
   "host:port/db psql reaches, from the db map or psql's environment."
@@ -68,12 +73,13 @@
                      (first lines) "")
                  #"^psql: (error: )?" "")))
 
-(defn- psql-out [{:keys [schema psql] :or {psql "psql"} :as db}]
+(defn- psql-out [{:keys [schema psql] :or {psql "psql"} :as db} sql]
   (let [;; shell/sh replaces the whole environment, so layer the overrides on the current one
         env (into (into {} (System/getenv)) (keep (fn [[k e]] (when-some [v (get db k)] [e (str v)])) env-keys))
-        ;; -1: ir.sql's one transaction, which it makes read only
-        args (cond-> [psql "-X" "-1" "-q" "-A" "-t" "-v" "ON_ERROR_STOP=1" "-v" (str "schema=" schema) "-f" "-"
-                      :in (query-sql) :env env])
+        ;; -1: the script's one transaction, which it makes read only
+        args (concat [psql "-X" "-1" "-q" "-A" "-t" "-v" "ON_ERROR_STOP=1"]
+                     (when schema ["-v" (str "schema=" schema)])
+                     ["-f" "-" :in sql :env env])
         {:keys [exit out err]} (try (apply shell/sh args)
                                     (catch java.io.IOException e
                                       (error/fail! :pgmalli.error/psql-missing
@@ -89,7 +95,7 @@
                                        "; check :db (or PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD) and that PostgreSQL is running")
                                   {:given (target env) :exit exit :err err})
           :else (error/fail! :pgmalli.error/fault
-                             (str "psql failed reading schema " schema " on " (target env) " (exit " exit "): " why "; " (needs))
+                             (str "psql failed" (when schema (str " reading schema " schema)) " on " (target env) " (exit " exit "): " why "; " (needs))
                              {:given schema :exit exit :err err}))))
 
 (def ^:private db-keys
@@ -128,15 +134,25 @@
       (error/fail! :pgmalli.error/invalid-config "babashka has no JDBC: give :db psql settings instead, or run on the JVM" {:given via}))
     via))
 
+(defn document
+  "The one value script sql returns, read from JSON, its keys keywords: through psql or over JDBC, as
+   from-db reads, in one transaction."
+  [db sql]
+  (json/parse (str/trim (if (= :psql (via db)) (psql-out db sql) ((requiring-resolve 'pgmalli.impl.ir-jdbc/out) db sql))) true))
+
+(defn no-schema!
+  "The error that the database has no schema of this name, of those it has."
+  [schema schemas]
+  (let [meant (error/suggest schema schemas)]
+    (error/fail! :pgmalli.error/invalid-config (str "schema " (pr-str schema) " does not exist in the database; check :schemas"
+                                                    (error/did-you-mean (some-> meant pr-str)))
+                 (cond-> {:given schema} meant (assoc :did-you-mean [meant])))))
+
 (defn from-db
   "Structure of the schema named by :schema (default \"public\"). :psql selects the binary;
    :jdbcUrl (with :user and :password) or :datasource reads over JDBC instead."
   [{:keys [schema] :or {schema "public"} :as db}]
-  (let [out (if (= :psql (via db)) (psql-out (assoc db :schema schema)) ((requiring-resolve 'pgmalli.impl.ir-jdbc/out) db (jdbc-sql schema)))
+  (let [out (if (= :psql (via db)) (psql-out (assoc db :schema schema) (query-sql)) ((requiring-resolve 'pgmalli.impl.ir-jdbc/out) db (jdbc-sql schema)))
         ir (keywordize (json/parse (str/trim out)) false)]
-    (when-not (:exists ir)
-      (let [meant (error/suggest schema (:schemas ir))]
-        (error/fail! :pgmalli.error/invalid-config (str "schema " (pr-str schema) " does not exist in the database; check :schemas"
-                                                        (error/did-you-mean (some-> meant pr-str)))
-                     (cond-> {:given schema} meant (assoc :did-you-mean [meant])))))
+    (when-not (:exists ir) (no-schema! schema (:schemas ir)))
     (dissoc ir :exists :schemas)))
