@@ -328,17 +328,25 @@
         hi (least min :max)]
     (shape/merge-props (shape/merge-props a (dissoc q :min :max)) (cond-> {} lo (assoc :min lo) hi (assoc :max hi)))))
 
+(defn- column-data
+  "Column schema s as malli's default registry reads it, without NULL, as neither read nor written."
+  [registry s opts]
+  (shape/without-prop (query/driver-schema registry (fn [_ x _] x) s opts) :pg/shape-of))
+
+(defn- written-as-shape
+  "[:pg/written-as ...] of the values column schema s, of a shape, takes of any class."
+  [registry s opts]
+  (let [own (shape/database-type s)
+        type (query/slot-type registry own)]
+    [:pg/written-as {:pg/type (if (string? type) type "text")} (column-data registry own opts) (column-data registry s opts)]))
+
 (defn- held-to-shape
   "Type t of an argument written to a column a shape of the application's narrows, s its column
    schema: each alternative held to the shape, of the column's own kind as it is, of another as
-   the column holds it (:pg/written-as); a PGobject, whose text pgmalli does not read, aside."
+   the column holds it (written-as-shape); a PGobject, whose text pgmalli does not read, aside."
   [registry t s opts]
-  (let [data #(query/driver-schema registry (fn [_ x _] x) % opts)
-        kind #(shape/value-kind (data %))
-        own (kind (shape/database-type s))
-        type (query/slot-type registry (shape/database-type s))
-        p (shape/column-props s)
-        held (shape/without-prop (data s) :pg/shape-of)
+  (let [held (column-data registry s opts)
+        own (shape/value-kind (column-data registry (shape/database-type s) opts))
         bounds? #(and (#{:int :double :string} (shape/head %)) (empty? (when (vector? %) (shape/entries %))))]
     (if (query/untyped? t)
       t
@@ -346,8 +354,8 @@
        (for [a (shape/alternatives t)]
          (cond (= :pg/instance (shape/head a)) a
                (and (= (shape/head a) (shape/head held)) (bounds? a) (bounds? held)) (narrower a held)
-               (= own (shape/value-kind a)) [:and (select-keys p [:pg/type]) a held]
-               :else [:and a [:pg/written-as {:pg/type (if (string? type) type "text")} (data (shape/database-type s)) held]]))
+               (= own (shape/value-kind a)) [:and (select-keys (shape/column-props s) [:pg/type]) a held]
+               :else [:and a (written-as-shape registry s opts)]))
        t))))
 
 (defn- accepted-type-of [registry s held-in opts]
@@ -426,10 +434,13 @@
   (for [[op side value chain] (syntax/comparison-sides ps)
         :let [x (array-arg value)
               [k elements?] (if x [x false] (value-arg registry chain value))
-              lits (when-not k (compared-literals op value (:inline (:format opts))))]
+              lits (when-not k (compared-literals op value (:inline (:format opts))))
+              ;; equal to a column itself, a literal is one of its values: of its shape
+              equal? (or (syntax/in-ops op) (syntax/distinct-ops op) (#{:= :<> :not= :!=} op))]
         :when (or (seq lits) (and k (not (and elements? (or (syntax/in-ops op) (second (value-arg registry chain side)))))))
         entry (if (seq lits)
-                (let [s (query/side-schema registry chain side opts)]
+                (let [s (or (when (and equal? (syntax/column-keyword? side)) (:schema (query/resolve-column registry chain side)))
+                            (query/side-schema registry chain side opts))]
                   ;; a LIKE pattern is no value of the column: its type alone, no labels
                   (for [l lits :when s] [(literal-key l {:column side :function (name op) :context :compare :schema (when-not (syntax/like-ops op) s)})
                                          (compared-arg-type registry chain side opts)]))
@@ -813,11 +824,14 @@
    sent typed where an argument there would refuse it, an :uncast-string for a string, a
    :literal-type otherwise. A literal written into the SQL or sent untyped is held to the labels
    alone, as PostgreSQL reads it as the type's input, but an array literal (a vector, a set),
-   which the input of an array type alone reads."
+   which the input of an array type alone reads. Of a column of a shape, s, outside the shape
+   however it is sent: an :enum-literal of an enum's, else a :literal-type with the :shape."
   [registry {x ::literal :keys [column type function context] s :schema} t opts]
   (let [{:keys [value text]} (literal x)
+        shaped (when (:pg/shape-of (some-> s shape/column-props)) s)
+        unshaped? (and shaped (refuses? registry (written-as-shape registry shaped opts) (or text value)))
         s (some-> s shape/database-type)
-        labels (some->> s (query/enum-values registry))
+        labels (some->> (if unshaped? shaped s) (query/enum-values registry))
         ;; of a type pgmalli does not type, an argument takes any value: whether its slot takes a String
         slot (when (and s context (query/untyped? (shape/non-null t))) (query/slot-type registry s))
         refused? (if slot
@@ -827,8 +841,11 @@
           (and (coll? value) (not (:inline (:format opts))) (nil? (jdbc/sent-type (syntax/given value) opts)))
           (cond-> {:kind :literal-type :function function :value value :sent nil}
             (= :assign context) (assoc :column column))
-          (and labels (not (coll? value)) (not (some #{(or text value)} labels)))
+          (and labels (not (coll? value)) (or unshaped? (not (some #{(or text value)} labels))))
           (cond-> {:kind :enum-literal :value value :allowed labels} column (assoc :column column) type (assoc :type type))
+          unshaped?
+          {:kind :literal-type :function function :column column :value value :sent (literal-sent-type x opts)
+           :type (query/cast-type-name s opts) :shape (column-data registry shaped opts)}
           ;; an array literal sent untyped too, which no type's input but an array's reads
           (and (or (sent-typed? x opts) (and (coll? value) (not (:inline (:format opts))))) refused?)
           (let [u (when (and s (string? value)) (uncast-type registry s opts))]

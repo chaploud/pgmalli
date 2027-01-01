@@ -499,12 +499,14 @@
                          (if (and (nil? (types/entry type)) (re-matches #"[A-Za-z_][\w-]*" value))
                            (pr-str [:lift (keyword value)])
                            (syntax/cast-form (shown value) type))))
-   :literal-type (fn [{:keys [function column value sent type]}]
+   :literal-type (fn [{:keys [function column value sent type shape]}]
                    (let [to (if column (str "column " (column-name column)) function)
                          ;; a value of no literal syntax (an Instant) by its class
                          printed? (or (string? value) (number? value) (boolean? value) (coll? value) (uuid? value))
                          x (if printed? (shown value) (str "<the " (.getSimpleName (class value)) ">"))]
                      (cond
+                       shape
+                       (str x " is no value of " (column-name column) ", whose shape (:shapes) is " (pr-str (shape/without-prop shape :pg/type)) "; write one it takes")
                        (and (not sent) (= :unknown (jdbc/sent-type value {})) (not type))
                        (str (shown value) (if to (str " goes to " to) " is sent") " as an array literal, untyped, whose type "
                             (or to "PostgreSQL") " cannot tell: cast it, [:cast " (shown [:lift value]) " [:raw \"bigint[]\"]], of its type")
@@ -517,10 +519,9 @@
                        (not sent)
                        (str (shown value) (if to (str " goes to " to " as a parameter") " is sent as a parameter") ", which pgjdbc sends no " (.getSimpleName (class value))
                             " as; send a vector (an array) or a map (jsonb)")
-                       ;; of the type taken, out of the values the schema holds it to (a column's shape)
+                       ;; of the type taken, past its range
                        (= sent type)
-                       (str (shown value) " goes to " to " as " sent ", its own type, but is none of the values its schema takes"
-                            " (a column's shape, a range): write one it takes")
+                       (str (shown value) " goes to " to " as " sent ", its own type, but is none of the values its schema takes: write one it takes")
                        :else
                      (str (if printed? (shown value) (str "a " (.getName (class value)) " (" value ")")) " goes to " to " as a parameter, which pgjdbc sends as " sent ", a type " to
                           " takes there through no implicit conversion; "

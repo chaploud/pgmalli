@@ -8,6 +8,7 @@
             [malli.core :as m]
             [malli.error :as me]
             [malli.generator :as mg]
+            [clojure.walk :as walk]
             [malli.registry :as mr]
             [malli.experimental.time :as time]
             [pgmalli.core :as pgmalli]
@@ -4009,7 +4010,7 @@
                                   [:n [:maybe ['decimal? {:pg/type "numeric"}]]]
                                   [:v [:string {:pg/type "text"}]]
                                   [:r [:double {:pg/type "real"}]]
-                                  [:a [:vector {:pg/type "integer[]"} [:pg/integer]]]
+                                  [:a [:vector {:pg/type "integer[]"} [:maybe :pg/integer]]]
                                   [:m [:ref {:pg/type "mood"} :pg.s/mood]]]}
               :functions {} :operators {} :sequences {} :unrendered [] :diagnostics []}
         app {:app/one-two [:enum 1 2] :app/word [:enum "a" "b"] :app/deep [:ref :app/one-two]}
@@ -4045,19 +4046,21 @@
     (testing "an array's"
       (let [r (reg {:s.t/a [:vector {:min 1} [:int {:min 0}]]})
             x (get-in (h/analyze r {:update :t :set {:a :?x}} o) [:args :x])]
-        (is (= [true false false] (map #(m/validate x % {:registry r}) [[1] [-1] []])))))
+        (is (= [true false false true false false false] (map #(m/validate x % {:registry r}) [[1] [-1] [] [[1 2] [3 4]] [[1 2] [3 -4]] [1 -1 2] [-1 nil]])))))
+    (testing "a number of more digits than memory holds is none to write out"
+      (is (= [] (map :shape (filter :shape (:problems (analyze {:s.t/i [:enum 1 2]} {:select [:id] :from [:t] :where [:= :i 1e999999999M]})))))))
     (testing "nothing PostgreSQL compares or computes is refused for the shape"
       (doseq [shape [[:enum "a" "b"] :app/word [:maybe [:enum "a" "b"]]]
-              q [{:select [:id] :from [:t] :where [:= :v "zz"]}
-                 {:select [:id] :from [:t] :where [:in :v ["zz"]]}
+              q [{:select [:id] :from [:t] :where [:= :v [:cast "zz" :text]]}
+                 {:select [:id] :from [:t] :where [:> :v "zz"]}
+                 {:select [:id] :from [:t] :where [:= [:upper :v] "ZZ"]}
                  {:select [:id] :from [:t] :where [:like :v "z%"]}
                  {:select [[[:coalesce :v "zz"] :x]] :from [:t]}
                  {:select [[[:case true :v :else "zz"] :x]] :from [:t]}
                  {:union [{:select [:v] :from [:t]} {:select [["zz" :v]]}]}
                  {:with [[:c {:select [[[:coalesce :v "zz"] :x]] :from [:t]}]] :select [:x] :from [:c] :where [:in :x ["zz" "a"]]}
-                 {:with [[:c {:select [:v] :from [:t]}]] :select [:v] :from [:c] :where [:<> :v "zz"]}]]
+                 {:select [:id] :from [:t] :where [:in :v ["a" "b"]]}]]
         (is (= [] (:problems (analyze {:s.t/v shape} q))) (pr-str shape q)))
-      (is (= [] (:problems (analyze {:s.t/i [:enum 1 2]} {:select [:id] :from [:t] :where [:= :i 7]}))))
       (doseq [[q shaped?] [[{:union [{:select [:v] :from [:t]} {:select [["zz" :v]]}]} false]
                            [{:union [{:select [:v] :from [:t]} {:select [[[:inline "zz"] :v]]}]} false]
                            [{:union [{:select [:v] :from [:t]} {:select [:v] :from [:t]}]} true]]]
@@ -4076,8 +4079,19 @@
     (testing "an enum type's labels stay refused, compared too"
       (is (= [:enum-literal] (map :kind (:problems (analyze {} {:select [:id] :from [:t] :where [:= :m [:cast "x" :mood]]})))))
       (is (= [] (:problems (analyze {:s.t/m [:enum "ok"]} {:select [:id] :from [:t] :where [:= :m [:cast "sad" :mood]]})))))
-    (testing "a literal written past the shape is a problem that says so"
-      (is (= [:literal-type] (map :kind (:problems (analyze {:s.t/v [:enum "a" "b"]} {:update :t :set {:v "zz"}})))))
+    (testing "a literal outside the shape, written to the column or equal to it, is a problem that says so"
+      (doseq [shape [[:enum "a" "b"] :app/word [:maybe [:enum "a" "b"]]]
+              q [{:update :t :set {:v "zz"}} {:update :t :set {:v [:lift :zz]}} {:update :t :set {:v [:inline "zz"]}}
+                 {:select [:id] :from [:t] :where [:= :v "zz"]} {:select [:id] :from [:t] :where [:<> "zz" :v]}
+                 {:select [:id] :from [:t] :where [:in :v ["a" "zz"]]} {:select [:id] :from [:t] :where [:= :v [:any [:array ["zz"]]]]}
+                 {:with [[:c {:select [:v] :from [:t]}]] :select [:v] :from [:c] :where [:<> :v "zz"]}]]
+        (is (= [[:enum-literal ["a" "b"]]] (map (juxt :kind :allowed) (:problems (analyze {:s.t/v shape} q)))) (pr-str shape q)))
+      (doseq [shape [[:enum 1 2] :app/one-two :app/deep], q [{:update :t :set {:i 7}} {:select [:id] :from [:t] :where [:= :i 7]}]]
+        (is (= [[:enum-literal [1 2]]] (map (juxt :kind :allowed) (:problems (analyze {:s.t/i shape} q)))) (pr-str shape q))
+        (is (= [] (:problems (analyze {:s.t/i shape} (walk/postwalk-replace {7 2} q))))))
+      (let [ps (:problems (analyze {:s.t/i [:int {:min 0}]} {:select [:id] :from [:t] :where [:= :i -1]}))]
+        (is (= [[:literal-type -1 [:int {:min 0 :pg/type "integer"}]]] (map (juxt :kind :value :shape) ps)))
+        (is (= "-1 is no value of i, whose shape (:shapes) is [:int {:min 0}]; write one it takes" (first (h/humanize ps)))))
       (is (= [] (:problems (analyze {:s.t/n [:enum 1M 2M]} {:update :t :set {:n 1}})))))
     (testing "generated rows are of the shape"
       (doseq [shapes [{:s.t/i [:enum 1 2]} {:s.t/i :app/one-two} {:s.t/i [:>= 1]} {:s.t/i [:int {:min 0}]} {:s.t/v [:enum "a" "b"]} {:s.t/a [:vector {:min 1} [:int {:min 0 :max 9}]]} {:s.t/r [:double {:min 0 :max 9}]}]

@@ -221,14 +221,18 @@
   "Value v as a column of type t (\"x[]\" an array) holds it once written, in the class the one
    reading reads: a keyword its text, a number the type's; v itself where pgmalli does not tell."
   [t v]
-  (cond (and (types/element t) (or (sequential? v) (some-> v class .isArray))) (mapv #(column-value (types/element t) %) v)
+  (cond (and (types/element t) (or (sequential? v) (some-> v class .isArray))) (mapv #(column-value (if (sequential? %) t (types/element t)) %) v)
         (keyword? v) (accept/sent-text v)
         (and (char? v) (accept/string-type? t)) (str v)
         (not (number? v)) v
         (and (float? v) (or (Double/isNaN (double v)) (Double/isInfinite (double v)))) (double v)
         ;; as PostgreSQL rounds: a numeric's half away from zero, a double's half to even
-        (accept/integer-type? t) (let [n (bigint (.setScale (bigdec (if (float? v) (Math/rint (double v)) v)) 0 java.math.RoundingMode/HALF_UP))]
-                                   (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))
+        (accept/integer-type? t) (let [d (bigdec (if (float? v) (Math/rint (double v)) v))]
+                                   ;; no long, unwritten in digits (1e999999999M)
+                                   (if (< 19 (- (.precision d) (.scale d)))
+                                     v
+                                     (let [n (bigint (.setScale d 0 java.math.RoundingMode/HALF_UP))]
+                                       (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))))
         (= "numeric" t) (bigdec v)
         (accept/number-type? t) (double v)
         :else v))
@@ -236,13 +240,17 @@
 (def ^:private written-as-schema
   "[:pg/written-as {:pg/type t} own s]: a value s takes as a column of type t holds it
    (column-value), or as it is; one that is then no value of own, the column's own schema (an
-   Instant, a string its input reads), passes: pgmalli tells not what the column holds."
+   Instant, a string its input reads), passes: pgmalli tells not what the column holds. Each
+   innermost row of a multi-dimensional array is taken as an array."
   (m/-simple-schema
    {:type :pg/written-as
     :compile (fn [{t :pg/type} [own s] options]
                (let [own? (m/validator own options)
-                     valid? (m/validator s options)]
-                 {:pred (fn [v] (or (valid? v) (let [x (column-value t v)] (or (not (own? x)) (valid? x)))))
+                     valid? (m/validator s options)
+                     holds? (fn holds? [x] (if (and (types/element t) (sequential? x) (some sequential? x))
+                                             (every? holds? (remove nil? x))
+                                             (or (not (own? x)) (valid? x))))]
+                 {:pred (fn [v] (or (valid? v) (holds? (column-value t v))))
                   :type-properties {:error/message (str "should be a value the column takes: " (pr-str (m/form s options)))}
                   :min 2 :max 2}))}))
 
