@@ -4014,7 +4014,8 @@
                                   [:m [:ref {:pg/type "mood"} :pg.s/mood]]
                                   [:nn ['decimal? {:pg/type "numeric" :pg/precision 4 :pg/scale 2}]]
                                   [:ci [:string {:pg/type "citext"}]]
-                                  [:da [:time/local-date {:pg/type "date"}]]]}
+                                  [:da [:time/local-date {:pg/type "date"}]]
+                                  [:d [:double {:pg/type "double precision"}]]]}
               :functions {} :operators {} :sequences {} :unrendered [] :diagnostics []}
         app {:app/one-two [:enum 1 2] :app/word [:enum "a" "b"] :app/deep [:ref :app/one-two]}
         reg (fn [shapes] (mr/composite-registry app (pgmalli/registry data {:shapes shapes})))
@@ -4110,6 +4111,20 @@
     (testing "a literal a type compares otherwise than = of Clojure is not held where compared; a real is as the column holds it"
       (is (= [] (:problems (analyze {:s.t/ci [:enum "a"]} {:select [:id] :from [:t] :where [:= :ci "A"]}))))
       (is (= [false true] (map #(second (takes? {:s.t/r [:double {:max 0.1}]} :r %)) [0.1M 0M])) "(double 0.1f) is above 0.1"))
+    (testing "what a shape refuses is refused however it is sent"
+      (doseq [[column shape refused taken] [[:v [:not= "a"] ["a" :a] ["b" :b]] [:v [:not [:enum :a]] ["a" :a] ["b" :b]] [:v [:fn #(not= "a" %)] ["a" :a] ["b" :b]]
+                                            [:v [:not= ""] [""] ["b"]] [:m [:not= "ok"] [:ok] [:sad]] [:m [:not [:enum :ok]] [:ok] [:sad]]
+                                            [:n [:not= 1] [1 1M 1.0M] [2 2M]] [:n [:not [:enum 1M]] [1 1M] [2 2M]] [:i [:not= 1M] [1] [2]]
+                                            [:nn [:<= 10] [10.005M 11] [10.004M 10]] [:nn [:> 0] [0.004M 0] [0.005M 1]]]
+              :let [r (reg {(keyword "s.t" (name column)) shape})
+                    x (get-in (h/analyze r {:update :t :set {column :?x}} (assoc o :format {})) [:args :x])
+                    literal #(map :kind (:problems (h/analyze r {:update :t :set {column [:lift %]}} o)))]]
+        (is (= [] (filter #(m/validate x % {:registry r}) refused)) (pr-str column shape))
+        (is (= taken (filter #(m/validate x % {:registry r}) taken)) (pr-str column shape))
+        (is (every? seq (map literal refused)) (pr-str column shape))
+        (is (every? empty? (map literal taken)) (pr-str column shape)))
+      (is (= [:literal-type] (map :kind (:problems (analyze {:s.t/nn [:<= 10]} {:select [:id] :from [:t] :where [:= :nn 10.004M]})))) "compared, it is not rounded")
+      (is (= [[:literal-type] [:literal-type] []] (for [v [-1 -1M 1]] (map :kind (:problems (analyze {:s.t/i [:int {:min 0}]} {:update :t :set {:i [:inline v]}})))))))
     (testing "rows computed or of another table are of no shape"
       (let [q {:with-recursive [[:c {:union-all [{:select [:i] :from [:t]} {:select [[[:+ :i 1] :i]] :from [:c] :where [:< :i 10]}]}]]
                :select [:i] :from [:c] :where [:= :i 7]}
@@ -4125,6 +4140,7 @@
                                :n ['decimal? [:and 'decimal? [:>= 0]] [:and [:>= 0M] [:<= 100M]] [:enum 1M 2.5M]]
                                :nn [[:and 'decimal? [:>= 0]] [:>= 0]]
                                :r [[:double {:min 0 :max 9}] [:double {:min 0.1 :max 0.2}] [:fn #(>= % 0)] [:enum 0.5]]
+                               :d [[:double {:min 0.1 :max 0.2}] [:>= 0]]
                                :v [[:enum "a" "b"] [:enum :a :b] [:not= ""] [:and :string [:fn #(< (count %) 9)]]]
                                :a [[:vector {:min 1} [:int {:min 0 :max 9}]] [:fn seq]]
                                :m [[:enum "ok"] [:enum :ok]]
@@ -4134,6 +4150,7 @@
                     data (update-in data [:registry :pg.s/t] (fn [t] [:map (second t) (first (filter #(and (vector? %) (= column (first %))) t))]))
                     r (mr/composite-registry app (pgmalli/registry data {:shapes {(keyword "s.t" (name column)) shape}}))
                     s (h/set-schema r :t o)]
+              s [s (h/values-schema r :t o)]
               :when (not (and (#{:a :da} column) (:inline format))) ; :inline writes no literal of an array or a date
               seed (range 15)]
         (is (m/validate s (mg/generate s {:registry r :seed seed}) {:registry r}) (pr-str column shape format))))))

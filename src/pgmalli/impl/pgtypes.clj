@@ -217,25 +217,31 @@
                 :type-properties (cond-> {} (= :nan-or-infinite k) (assoc :gen/gen (gen/return ##NaN)))
                 :min 0 :max 0})}))
 
+(defn- rounded
+  "BigDecimal d to scale s, half away from zero as PostgreSQL rounds a numeric; its zeros of a great
+   exponent (1e999999999M, 1e-999999999M) not written out."
+  [^java.math.BigDecimal d s]
+  (cond (<= (.scale d) s) d
+        (neg? (+ (- (.precision d) (.scale d)) s)) 0M
+        :else (.setScale d (int s) java.math.RoundingMode/HALF_UP)))
+
 (defn- column-value
-  "Value v as a column of type t (\"x[]\" an array) holds it once written, in the class the one
-   reading reads: a keyword its text, a number the type's; v itself where pgmalli does not tell."
-  [t v]
-  (cond (or (sequential? v) (and (types/element t) (some-> v class .isArray))) (mapv #(column-value (if (sequential? %) t (or (types/element t) t)) %) v)
+  "Value v as a column of :pg/type t (\"x[]\" an array), of :pg/scale where it is rounded to one, holds
+   it once written, in the class the one reading reads: a keyword its text, a number the type's; v
+   itself where pgmalli does not tell."
+  [{t :pg/type s :pg/scale :as column} v]
+  (cond (or (sequential? v) (and (types/element t) (some-> v class .isArray)))
+        (mapv #(column-value (if (sequential? %) column (update column :pg/type (fn [t] (or (types/element t) t)))) %) v)
         (keyword? v) (accept/sent-text v)
         (and (char? v) (accept/string-type? t)) (str v)
         (not (number? v)) v
         (and (float? v) (or (Double/isNaN (double v)) (Double/isInfinite (double v)))) (double v)
-        ;; as PostgreSQL rounds: a numeric's half away from zero, a double's half to even
-        (accept/integer-type? t) (let [d (bigdec (if (float? v) (Math/rint (double v)) v))]
-                                   ;; its digits before the point, none below 0.1: 1e999999999M and
-                                   ;; 1e-999999999M are not written out
-                                   (condp > (- (.precision d) (.scale d))
-                                     0 0
-                                     20 (let [n (bigint (.setScale d 0 java.math.RoundingMode/HALF_UP))]
-                                          (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))
-                                     v))
-        (= "numeric" t) (bigdec v)
+        ;; a double's half to even
+        (accept/integer-type? t) (let [d (rounded (bigdec (if (float? v) (Math/rint (double v)) v)) 0)]
+                                   (if (< 20 (- (.precision d) (.scale d)))
+                                     v
+                                     (let [n (bigint d)] (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))))
+        (= "numeric" t) (cond-> (bigdec v) s (rounded s))
         (types/single-precision? t) (double (float v))
         (accept/number-type? t) (double v)
         :else v))
@@ -243,21 +249,56 @@
 (defn- as-keywords [x]
   (cond (string? x) (keyword x) (sequential? x) (mapv as-keywords x) :else x))
 
+(defn- whole
+  "Number n as a long, nil where it is none."
+  [n]
+  (when (and (< -1e18 (double n) 1e18) (== n (long n))) (long n)))
+
+(defn- spellings
+  "Value m a shape lists, and what the column may be given or hold for it: a keyword and its text, a
+   number of each class."
+  [column m]
+  (distinct (cond (keyword? m) [m (accept/sent-text m)]
+                  (string? m) [m (keyword m)]
+                  (sequential? m) [m (column-value column m) (as-keywords (column-value column m))]
+                  (and (number? m) (not (ratio? m)) (Double/isFinite (double m)))
+                  (let [d (bigdec m)] (remove nil? [m d (double d) (whole m) (let [c (column-value column m)] (when (number? c) c))]))
+                  :else [m])))
+
+(defn- spelled
+  "Schema s with the values it lists in each of their spellings, those it refuses too: [:not= :a]
+   refuses the text a."
+  [column s options]
+  (m/walk (m/schema s options)
+          (m/schema-walker
+           (fn [s]
+             (let [listed #(m/into-schema :enum (m/properties s) (distinct (mapcat (partial spellings column) (m/children s))) options)]
+               (case (m/type s)
+                 (:enum :=) (listed)
+                 :not= (m/into-schema :not nil [(listed)] options)
+                 s))))))
+
 (def ^:private written-as-schema
-  "[:pg/written-as {:pg/type t} own s]: a value s takes as it is, or as a column of type t holds it
-   (column-value), a text as its keyword too, which one or the other an enum's labels are; one that
-   is then no value of own, the column's own schema (an Instant, a string its input reads), passes:
+  "[:pg/written-as {:pg/type t} own s]: a value s takes as a column of type t holds it
+   (column-value), of any class the column is read in, a text as an enum's keyword too; one that is
+   then no value of own, the column's own schema (an Instant, a string its input reads), passes:
    pgmalli tells not what the column holds. Each innermost row of a multi-dimensional array is taken
    as an array."
   (m/-simple-schema
    {:type :pg/written-as
-    :compile (fn [{t :pg/type} [own s] options]
+    :compile (fn [column [own s] options]
                (let [own? (m/validator own options)
-                     valid? (m/validator s options)
+                     valid? (m/validator (spelled column s options) options)
+                     labels? (= :enum (let [f (m/form own options) e (if (vector? f) (last f) f) e (if (and (vector? e) (= :maybe (first e))) (last e) e)]
+                                        (if (and (vector? f) (= :enum (first f))) :enum (when (vector? e) (first e)))))
+                     read-as (fn [x] (cond labels? [x (as-keywords x)]
+                                           (not (number? x)) [x]
+                                           (types/single-precision? (:pg/type column)) [x (float x)]
+                                           :else (cond-> [x] (whole x) (conj (whole x)))))
                      holds? (fn holds? [x] (if (and (sequential? x) (some sequential? x))
                                              (every? holds? (remove nil? x))
-                                             (or (not (own? x)) (valid? x) (valid? (as-keywords x)))))]
-                 {:pred (fn [v] (or (valid? v) (holds? (column-value t v))))
+                                             (or (not (own? x)) (boolean (some valid? (read-as x))))))]
+                 {:pred (fn [v] (holds? (column-value column v)))
                   :type-properties {:error/message (str "should be a value of the column's shape, " (pr-str (m/form s options)))}
                   :min 2 :max 2}))}))
 

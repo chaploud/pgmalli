@@ -340,11 +340,13 @@
     (reduce shape/without-prop t (filter #(= "pg" (namespace %)) (keys (shape/props t))))))
 
 (defn- written-as-shape
-  "[:pg/written-as ...] of the values column schema s, of a shape, takes of any class."
-  [registry s opts]
+  "[:pg/written-as ...] of the values column schema s, of a shape, takes of any class, rounded to its
+   scale where written?: what is compared with it is not."
+  [registry s written? opts]
   (let [own (shape/database-type s)
-        type (query/slot-type registry own)]
-    [:pg/written-as {:pg/type (if (string? type) type "text")} (column-data registry own opts) (shape-data registry s opts)]))
+        type (query/slot-type registry own)
+        scale (when written? (:pg/scale (shape/column-props own)))]
+    [:pg/written-as (cond-> {:pg/type (if (string? type) type "text")} scale (assoc :pg/scale scale)) (column-data registry own opts) (shape-data registry s opts)]))
 
 (defn- held-to-shape
   "Type t of an argument written to a column a shape of the application's narrows, s its column
@@ -352,7 +354,7 @@
    PGobject, whose text pgmalli does not read; one of labels generated as the shape's."
   [registry t s opts]
   (let [held (shape-data registry s opts)
-        by-shape (written-as-shape registry s opts)
+        by-shape (written-as-shape registry s true opts)
         bounds? #(and (#{:int :double :string} (shape/head %)) (empty? (when (vector? %) (shape/entries %))))
         labels (when (= :enum (shape/head held)) (shape/entries held))]
     (if (or (query/untyped? t) (query/untyped? held))
@@ -400,7 +402,7 @@
    of no HoneySQL syntax (an Instant, a UUID), bare or [:lift v] (HoneySQL sends it as a
    parameter, sql/format's :inline aside), a boolean (bare, HoneySQL writes TRUE or FALSE),
    [:lift :kw] (sent untyped as its text, :text, :ns/a's ns/a), [:lift coll] (a map or a vector,
-   sent as the one sending sends its class: jsonb), or [:inline s] (written into the SQL,
+   sent as the one sending sends its class: jsonb), or [:inline v] (written into the SQL,
    :inline); nil for another x (a bare keyword is a column)."
   [x]
   (let [v (when (and (vector? x) (= 2 (count x))) (second x))
@@ -409,7 +411,7 @@
           (= :lift (when (vector? x) (first x)))
           (cond (or (value? v) (coll? v)) {:value v}
                 (keyword? v) {:value v :text (accept/sent-text v)})
-          (and (= :inline (when (vector? x) (first x))) (string? v)) {:value v :inline true})))
+          (and (= :inline (when (vector? x) (first x))) (value? v)) {:value v :inline true})))
 
 (defn- literal-key
   "The key of literal x at a position, with where it goes (:column, :function, :schema) for the
@@ -831,6 +833,13 @@
     (boolean (and (some? value) (not inline) (not (:inline (:format opts))) (= :unknown (jdbc/sent-type value opts))
                   (or (vector? value) (seq? value) (set? value)) (not (accept/jsonb? value))))))
 
+(defn- of-shape?
+  "The predicate of the values column schema s, of a shape, takes (written-as-shape), true where malli
+   cannot tell."
+  [registry s written? opts]
+  (let [valid? (try (m/validator (written-as-shape registry s written? opts) (malli-options registry)) (catch Exception _ any?))]
+    #(try (valid? %) (catch Exception _ true))))
+
 (defn- literal-problem
   "The problem of literal x where a value of type t goes (an argument there takes t), of a column
    or expression of schema s: outside an enum's labels however it is sent, an :enum-literal;
@@ -842,7 +851,7 @@
   [registry {x ::literal :keys [column type function context] s :schema} t opts]
   (let [{:keys [value text]} (literal x)
         shaped (when (:pg/shape-of (some-> s shape/column-props)) s)
-        unshaped? (and shaped (refuses? registry (written-as-shape registry shaped opts) value))
+        unshaped? (and shaped (not ((query/once registry of-shape? shaped (= :assign context) opts) value)))
         s (some-> s shape/database-type)
         labels (some->> (if unshaped? shaped s) (query/enum-values registry))
         ;; of a type pgmalli does not type, an argument takes any value: whether its slot takes a String

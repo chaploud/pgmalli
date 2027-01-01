@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [pgmalli.checks :as checks]
+            [pgmalli.impl.checks :as impl]
             [pgmalli.test-db :as db :refer [*db* exec-sql! with-postgres]]))
 
 (use-fixtures :once with-postgres)
@@ -301,4 +302,29 @@
     (schema! "CREATE TABLE t (day date CHECK (day >= '2020-01-01'), a integer CHECK (a >= 0), b integer, CONSTRAINT hi CHECK (a <= 10 OR b > 0));")
     (let [says (fn [d] (str/join (map :message (:drift (drift d)))))]
       (is (str/includes? (says {:app.t/day :time/local-date}) "takes 1970-01-01, "))
-      (is (str/includes? (says {:app.t/a [:int {:min 0 :max 10}]}) "(unless hi, which reads other columns too, refuses them)")))))
+      (let [d {:app.t/a [:int {:min 0 :max 10}]}]
+        (is (= "" (says d)))
+        (is (= [[:app.t/a :multi-column ["t_a_check" "hi"]]] (reasons (drift d))))
+        (is (= [] (:unverified (drift {:app.t/a {:schema [:int {:min 0 :max 10}] :narrower? true}})))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"should be a malli registry" (drift {} {:registry 3}))))))
+
+(deftest schemas-that-agree-are-no-drift-whatever-the-type-stores-or-the-text-holds
+  (with-db
+    (schema! "CREATE TYPE mood AS ENUM ('ok', 'sad');
+              CREATE FUNCTION known(text) RETURNS boolean LANGUAGE plpgsql AS $$BEGIN IF $1 NOT IN ('a', 'b') THEN RAISE 'unknown %', $1; END IF; RETURN true; END$$;
+              CREATE TABLE t (c char(2) CHECK (c <> 'XX'), zip text CHECK (zip IN ('1000001', '1500002')), k text CHECK (k <> ''),
+                              m mood CHECK (m IN ('ok', 'sad')), f text CHECK (app.known(f)), ts timestamptz CHECK (ts >= '2020-01-01T00:00:00Z'));")
+    (is (= agreed (drift {:app.t/c [:and [:string {:min 2 :max 2}] [:not= "XX"]] :app.t/zip [:enum "1000001" "1500002"] :app.t/k :keyword
+                          :app.t/m [:enum :ok :sad] :app.t/f {:schema [:enum "a" "b"] :values ["c"]}
+                          :app.t/ts {:schema [:fn #(not (.before ^java.util.Date % #inst "2020-01-01"))] :values [#inst "2020-01-01" #inst "2019-12-31T23:59:59.999"]}})))))
+
+(deftest a-date-is-tried-as-the-instant-it-is-not-in-the-zone-its-text-names
+  (is (= "2019-12-31T23:59:59.999Z" (#'impl/sent :other #inst "2019-12-31T23:59:59.999"))))
+
+(deftest what-a-nullable-document-or-a-named-alternative-takes-is-tried
+  (with-db
+    (schema! "CREATE TABLE t (j jsonb CHECK (j ? 'kind' AND j->>'kind' IN ('a', 'b')), o text CHECK (o IN ('x', 'y')), i integer CHECK (i IN (1, 2)));")
+    (is (= [[:app.t/i :check [9] ["t_i_check"]] [:app.t/j :check [{:kind "z"}] ["t_j_check"]] [:app.t/o :check ["zz"] ["t_o_check"]]]
+           (found {:app.t/j [:maybe [:map [:kind [:enum "a" "z"]]]] :app.t/o [:orn [:p [:enum "x" "y"]] [:q [:= "zz"]]]
+                   :app.t/i [:multi {:dispatch #(= 9 %)} [true [:= 9]] [false [:enum 1 2]]]})))
+    (is (= [[:app.t/o :values-needed ["t_o_check"]]] (reasons (drift {:app.t/o [:orn [:p [:re "^[xy]$"]]]}))))))

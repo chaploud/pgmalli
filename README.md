@@ -530,10 +530,11 @@ column's type. That the two agree on the values tried is no proof that they agre
 - Declare the columns that have a CHECK: one that has none is `:unverified` (`:no-check`), which is
   how a CHECK dropped is noticed.
 - A schema of a regex or a function, and a column pgmalli has no values for (a `timestamptz`, an
-  array), is `:unverified` until you give values, some the
-  rule takes and some it refuses: `{:schema [:re "^[A-Z]{3}$"] :values ["ABC" "ABCD" "abc"]}`.
+  array), is `:unverified` until you give values, some the rule takes and some it refuses:
+  `{:schema [:re "^[A-Z]{3}$"] :values ["ABC" "ABCD" "abc"]}`.
 - A CHECK of several columns is compared with no schema. A list of choices inside one leaves its
-  column `:unverified` (`:multi-column`); make the list a CHECK of its own to compare it.
+  column `:unverified` (`:multi-column`); make the list a CHECK of its own to compare it. So is a
+  column whose own CHECK takes what its schema refuses and such a CHECK may refuse too.
 - A text is tried as the keyword too, as pgmalli sends one: `[:enum :draft]` is for a `text` column.
 - A value the column's type refuses is not compared, and NULL only where your schema takes nil.
 - The functions a CHECK calls run, under the connection's `search_path`.

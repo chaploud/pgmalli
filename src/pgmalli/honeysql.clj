@@ -281,7 +281,8 @@
         from (if (and unshaped (own-held? t))
                (let [shaped (shape/without-prop own :pg/shape-of)]
                  [:any (cond-> {:gen/schema (if (generates? (::query/schemas r) shaped) shaped (generated-within base held))} class (assoc :gen/fmap class))])
-               unshaped)]
+               ;; a number of another class: the column's own alone is generated
+               (when-not (#{:int :double 'decimal?} kind) unshaped))]
     (when from
       (shape/merge-props (shape/without-prop t :gen/elements) {:gen/schema [:and from a by-shape]}))))
 
