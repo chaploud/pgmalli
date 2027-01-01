@@ -644,7 +644,7 @@
   "The column schema of one side of a comparison: a column's, or an expression's where
    expression-type tells it; nil otherwise."
   [registry sc side opts]
-  (cond (syntax/column-keyword? side) (:schema (resolve-column registry sc side))
+  (cond (syntax/column-keyword? side) (some-> (:schema (resolve-column registry sc side)) shape/database-type)
         ;; x op ANY(array) compares x with the array's elements (docs 9.24.3)
         (syntax/array-of-elements? side)
         (let [{t :type a :schema} (expression-type registry sc (second side) opts)]
@@ -845,13 +845,13 @@
                      (when-let [{:keys [table opaque?]} (get sc a)]
                        (when-not opaque? (get (table-columns registry table) column))))
         ;; the type without what does not change it (a default, constraints)
-        type-of #(let [s (shape/non-null %)] (if (and (vector? s) (map? (second s))) (assoc s 1 (select-keys (second s) [:pg/type :pg/max-length :min :max])) s))
+        type-of #(let [s (shape/database-type (shape/non-null %))] (if (and (vector? s) (map? (second s))) (assoc s 1 (select-keys (second s) [:pg/type :pg/max-length :min :max])) s))
         table-side (fn [a column] (let [s (col-schema a column)] {:schema s :nullable? (boolean (or (nil? s) (shape/maybe? s) (:nullable? (get sc a))))}))
         merged-with (fn [join l r]
                 ;; a timestamp's or time's precision is not in the registry, so (3) and (6) read as one type
                 (let [same? (and (:schema l) (:schema r) (= (type-of (:schema l)) (type-of (:schema r))))
                       side (case join (:join :inner-join :left-join) l :right-join r nil)]
-                  (cond (nil? side) {:schema (when same? (shape/without-column-props (:schema l))) :nullable? true}
+                  (cond (nil? side) {:schema (when same? (shape/without-column-props (shape/database-type (:schema l)))) :nullable? true}
                         same? side
                         ;; one side cast to the merged type: which one, the registry does not say
                         :else {:schema nil :nullable? true})))]
@@ -1012,7 +1012,7 @@
     (when-let [stmt (let [{q ::query cs ::ctes} (meta (first c))] (syntax/standalone q stmt cs opts))]
       (let [[[_ s] more] (derived-types registry stmt opts c)]
         (when (and s (nil? more))
-          (let [s (shape/non-null s)] {:schema s :type (resolver-type registry s) :nullable? true}))))))
+          (let [s (shape/database-type (shape/non-null s))] {:schema s :type (resolver-type registry s) :nullable? true}))))))
 
 (defn- of-type
   "The expression type of a value of type t (a name), nil for none."
@@ -1126,8 +1126,8 @@
       (syntax/sql-value x) (cond-> (of-type (syntax/sql-value-types (syntax/sql-value x))) (syntax/nullable-sql-values (syntax/sql-value x)) (assoc :nullable? true))
       (syntax/column-keyword? x) (when-let [{s :schema :keys [nullable?]} (resolve-column registry chain x)]
                             ;; a subquery's or a CTE's column has the type its SELECT gives, an opaque table's none
-                            (when s {:schema (shape/non-null s) :nullable? (boolean (or nullable? (shape/maybe? s)))
-                                     :type (resolver-type registry (shape/non-null s))}))
+                            (when s (let [t (shape/database-type (shape/non-null s))]
+                                      {:schema t :nullable? (boolean (or nullable? (shape/maybe? s))) :type (resolver-type registry t)})))
       (syntax/statement? x) (subquery-type registry chain x opts)
       (enclosed x) (sub (enclosed x))
       (and (not (keyword? x)) (not (keyword? h))) nil
@@ -1199,9 +1199,14 @@
 (defn- output-type
   "The type of an output column of schema s (nil: not told), without NULL: as the driver reads it,
    or, under ::columns, as the registry types a column (a derived table's, for its outer
-   statement)."
+   statement). As the driver reads it, one of a column of a shape has ::unshaped, the same of
+   the column's type without it, which a set operation of other members is of."
   [registry s opts]
-  (cond (nil? s) :any (::columns opts) (shape/non-null s) :else (driver-schema registry jdbc/column-read-type s opts)))
+  (let [read #(driver-schema registry jdbc/column-read-type % opts)]
+    (cond (nil? s) :any
+          (::columns opts) (shape/non-null s)
+          (:pg/shape-of (shape/column-props s)) (vary-meta (read s) assoc ::unshaped (read (shape/database-type s)))
+          :else (read s))))
 
 (defn- regrouped?
   "Whether stmt's GROUP BY has ROLLUP, CUBE or GROUPING SETS, which add groups whose grouped
@@ -1284,10 +1289,13 @@
                           known (keep identity (map (fn [s u] (when-not (contains? u j) s)) schemas unknown))
                           ;; a literal is a value of the type, not of the column's bounds
                           literal? (and (seq known) (some #(get % j) unknown))
-                          inners (->> (or (seq known) schemas)
-                                      (map (comp shape/without-column-props shape/non-null))
-                                      (map #(cond-> % literal? loose))
-                                      distinct)
+                          unshaped #(or (::unshaped (meta %)) (shape/database-type %))
+                          typed-as (fn [f] (distinct (map (comp shape/without-column-props f shape/non-null) (or (seq known) schemas))))
+                          ;; of one shape in every member the column is of that shape
+                          shaped (typed-as identity)
+                          inners (cond literal? (distinct (map loose (typed-as unshaped)))
+                                       (next shaped) (typed-as unshaped)
+                                       :else shaped)
                           ;; an :or of no properties of alternatives of one type (a set operation's of its own) is of that type
                           read-as (fn [s] (if (and (= :or (shape/head s)) (nil? (shape/props s)))
                                             (let [ts (distinct (map #(:pg/type (shape/column-props %)) (shape/alternatives s)))]

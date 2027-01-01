@@ -725,6 +725,12 @@ PostgreSQL cannot tell from one; a literal written into the SQL (`:inline`, `[:i
   `Boolean`, or a `Long`. Nor a value other than a string to a `text` or a `bytea` column, which
   PostgreSQL stores as the value's JSON text (`1` as `"1"`, an object as `{"a": 1}`), or as that
   text's bytes: send a string, or the column a `jsonb` one.
+- <a id="stricter-shape"></a>An argument or a literal written to a column you gave a
+  [shape](../README.md#column-shapes) is a value of the shape, which PostgreSQL knows nothing of;
+  one of another class than the column is read as (a `Long` to a `numeric` column) is one once
+  converted. A value pgmalli does not convert (an `Instant`, a `PGobject`) is not held to it, nor
+  is a literal written into the SQL. An argument compared with a json or jsonb column is held to
+  its shape too.
 - An argument compared with a column does not take nil, unless the query also tests it for NULL
   ([compare NULL in the query body](#the-types-of-the-arguments)).
 - An argument `INSERT INTO t (cols) SELECT` writes to a `NOT NULL` column does not take nil, nor

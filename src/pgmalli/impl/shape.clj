@@ -119,6 +119,14 @@
   [s]
   (or (props (if (maybe? s) (last s) s)) {}))
 
+(defn database-type
+  "Column schema s as the database declares it: of a column a shape of the application's stands in
+   for (:pg/shape-of, registry's :shapes), the schema the file holds; else s. What is sent to a
+   column, compared with it or computed from it is of this; the shape narrows the column's own
+   values alone, read or written."
+  [s]
+  (if-let [t (:pg/shape-of (column-props s))] (if (maybe? s) [:maybe t] t) s))
+
 (defn and-base
   "s's first schema where it is [:and x ...] (an argument held to a range or to classes, a
    shape), else s."
@@ -269,6 +277,11 @@
     (let [kept (apply dissoc p ks)]
       (if (empty? kept) (into [(first t)] (drop 2 t)) (assoc t 1 kept)))
     t))
+
+(defn without-prop
+  "t without its property k."
+  [t k]
+  (let [t (without-props t [k])] (if (and (vector? t) (= 1 (count t))) (first t) t)))
 
 (defn without-lengths
   "t without a string's length (its :min, :max and :pg/max-length), its other bounds kept: an

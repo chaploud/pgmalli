@@ -258,11 +258,18 @@
 
 (defn- shaped-column
   "Column schema c with schema v in place of its type, its provenance properties kept but the
-   bounds of the type (a length, a precision, a default value of it); a qualified name of the
-   user's registry a reference, [:ref name]; NULL where c takes it."
+   bounds of the type (a length, a precision, a default value of it), and c's own type under
+   :pg/shape-of (shape/database-type), but of a json type or one pgmalli has no schema of, whose
+   values the shape alone tells; a qualified name of the user's registry a reference, [:ref
+   name]; NULL where c takes it, whatever v says of NULL."
   [c v]
   (let [nullable? (shape/maybe? c)
-        props (dissoc (shape/column-props c) :pg/max-length :pg/precision :pg/scale :default)
+        own (shape/non-null c)
+        typed? (not (or (#{:any :some} (shape/head own))
+                        (types/json? (let [t (:pg/type (shape/props own))] (or (types/element t) t)))))
+        v (shape/non-null v)
+        props (cond-> (dissoc (shape/column-props c) :pg/max-length :pg/precision :pg/scale :default)
+                typed? (assoc :pg/shape-of own))
         base (if (and (qualified-keyword? v) (not (#{"time" "pg"} (namespace v)))) [:ref v] v)
         s (shape/merge-props base props)]
     (cond nullable? [:maybe s]

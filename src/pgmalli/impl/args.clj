@@ -77,12 +77,12 @@
 
 (defn- text-held
   "Alternative a of a value sent untyped, as its text (a keyword's, :n/a as n/a), held to what own,
-   a column's type, takes of a string where a shape or a domain checks it ([:and :string
-   ...]), or a \"char\" its one byte: the text is the value the column gets."
+   a column's type, takes of a string where its type checks it ([:and :string ...]), or a
+   \"char\" its one byte: the text is the value the column gets."
   [a own]
   (let [checked (filter #(and (or (#{:and :re} (shape/head %)) (:pg/one-byte (shape/props %))) (= :string (shape/value-kind %))) (shape/alternatives (shape/non-null own)))]
     (if (and (seq checked) (= :keyword (shape/kind a)))
-      [:and a [:pg/keyword-text {:error/message "should be a keyword whose text the column's string takes"} (shape/either checked nil)]]
+      [:and a [:pg/written-as {:pg/type "text"} :string (shape/either checked nil)]]
       a)))
 
 (defn- arrays-sent
@@ -319,9 +319,42 @@
                      :else (jdbc/inline-none "sql/format's :inline writes a value of this type as no literal: send a string, a number or a boolean"))]
       (if (shape/maybe? t) [:maybe kept] kept))))
 
+(defn- narrower
+  "Schema a of bounds held to b's too, of one head and of bounds alone."
+  [a b]
+  (let [[p q] (map #(or (shape/props %) {}) [a b])
+        least (fn [f k] (some->> (keep k [p q]) seq (apply f)))
+        lo (least max :min)
+        hi (least min :max)]
+    (shape/merge-props (shape/merge-props a (dissoc q :min :max)) (cond-> {} lo (assoc :min lo) hi (assoc :max hi)))))
+
+(defn- held-to-shape
+  "Type t of an argument written to a column a shape of the application's narrows, s its column
+   schema: each alternative held to the shape, of the column's own kind as it is, of another as
+   the column holds it (:pg/written-as); a PGobject, whose text pgmalli does not read, aside."
+  [registry t s opts]
+  (let [data #(query/driver-schema registry (fn [_ x _] x) % opts)
+        kind #(shape/value-kind (data %))
+        own (kind (shape/database-type s))
+        type (query/slot-type registry (shape/database-type s))
+        p (shape/column-props s)
+        held (shape/without-prop (data s) :pg/shape-of)
+        bounds? #(and (#{:int :double :string} (shape/head %)) (empty? (when (vector? %) (shape/entries %))))]
+    (if (query/untyped? t)
+      t
+      (shape/either
+       (for [a (shape/alternatives t)]
+         (cond (= :pg/instance (shape/head a)) a
+               (and (= (shape/head a) (shape/head held)) (bounds? a) (bounds? held)) (narrower a held)
+               (= own (shape/value-kind a)) [:and (select-keys p [:pg/type]) a held]
+               :else [:and a [:pg/written-as {:pg/type (if (string? type) type "text")} (data (shape/database-type s)) held]]))
+       t))))
+
 (defn- accepted-type-of [registry s held-in opts]
-  (cond-> (accepted-type* registry s held-in opts)
-    (:inline (:format opts)) (inline-only held-in opts)))
+  (let [t (accepted-type* registry (shape/database-type s) held-in opts)]
+    (cond-> t
+      (and (#{:assign :json} held-in) (:pg/shape-of (shape/column-props s))) (#(held-to-shape registry % s opts))
+      (:inline (:format opts)) (inline-only held-in opts))))
 
 (defn accepted-type
   "accepted-type*; under sql/format's :inline, the values it writes as a literal alone. Once per
@@ -783,6 +816,7 @@
    which the input of an array type alone reads."
   [registry {x ::literal :keys [column type function context] s :schema} t opts]
   (let [{:keys [value text]} (literal x)
+        s (some-> s shape/database-type)
         labels (some->> s (query/enum-values registry))
         ;; of a type pgmalli does not type, an argument takes any value: whether its slot takes a String
         slot (when (and s context (query/untyped? (shape/non-null t))) (query/slot-type registry s))

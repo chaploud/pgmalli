@@ -443,9 +443,13 @@ otherwise `:any`, or a jsonb column's shape:
 ```
 
 pgmalli still adds what the database says of the column: `[:maybe ...]` unless it is NOT
-NULL, its default and `:pg/type`. The schema holds where values are read (`as-read`,
-`h/analyze`'s `:row`) and written (`h/analyze`'s `:args`, `h/values-schema`, `h/set-schema`),
-but for a type the driver reads as an object of its own: an `inet`, read as a PGobject (an
+NULL, its default, `:pg/type` and that type's range. The shape narrows the column's own values,
+read as they are (`as-read`, `h/analyze`'s `:row`) or written (`h/analyze`'s `:args`,
+`h/values-schema`, `h/set-schema`). What is compared with the column or computed from it is of
+the type the database declares, as without a shape: under `{:public.posts/status [:enum "draft"
+"published"]}`, `[:coalesce :status "none"]` is a string, and `[:= :status :?s]` takes any. A
+json or jsonb column, whose type tells nothing of its values, is of its shape wherever it is
+compared or computed from too. The schema holds but for a type the driver reads as an object of its own: an `inet`, read as a PGobject (an
 `hstore` as a `java.util.Map`), stays that object where it is read; the `:public.hosts/ip`
 shape above holds for what is written. A json or jsonb column is read parsed
 ([the one reading](docs/reading-rows.md#the-one-reading-and-sending)), so its shape holds for

@@ -239,7 +239,19 @@
         own (shape/non-null own)
         hints (select-keys (shape/props own) gen-keys)
         k (shape/kind t)]
-    (cond ;; a shape's reference to a schema of the user's registry, inlined in t: generated
+    (cond ;; of a column of a shape, what args/held-to-shape holds to it: the column's own values
+          ;; as the shape generates them (a real's a Float), or, of a shape that generates of no
+          ;; type (a bound, a predicate), as the type does
+          (and (= :and h) (:pg/shape-of (shape/props own)))
+          (let [[a held] (shape/entries t)
+                shaped (shape/without-prop own :pg/shape-of)
+                arrays? (and (= :pg/array (shape/head a)) (= :vector (shape/head (shape/database-type own))))]
+            (cond arrays? (shape/merge-props t {:gen/schema shaped})
+                  (= :pg/written-as (shape/head held)) nil
+                  (types/single-precision? (shape/type-name (shape/column-props own))) (shape/merge-props t {:gen/schema shaped :gen/fmap float})
+                  (#{:fn :not :> :>= :< :<=} (shape/head shaped)) (shape/merge-props t {:gen/schema [:and (generated-values r (shape/database-type own) a) held]})
+                  :else (shape/merge-props t {:gen/schema [:and shaped a]})))
+          ;; a shape's reference to a schema of the user's registry, inlined in t: generated
           ;; as that schema generates (portable-data drops its hints)
           (and (= :ref (shape/head own)) (not (shape/generated-name? (last own)))
                (some->> (get (::query/schemas r) (last own)) shape/kind (= (shape/kind t))))
@@ -263,7 +275,7 @@
                       (some-> (seq (keep #(generated-values r own %) (shape/alternatives t))) (shape/either t)))
           ;; of another kind than own's, a check malli generates for by retrying may never hold (a
           ;; BigDecimal of scale 0): its own kind's values are generated
-          (and (= :and h) (not= k (shape/kind own)) (some #(#{:fn :pg/is :pg/keyword-text} (shape/head %)) (rest (shape/entries t)))) nil
+          (and (= :and h) (not= k (shape/kind own)) (some #(#{:fn :pg/is :pg/written-as} (shape/head %)) (rest (shape/entries t)))) nil
           (= :and h) (when-let [b (generated-values r own (shape/and-base t))] (shape/update-and-base t (constantly b)))
           (= :pg/array h)
           ;; of elements but NULL, an array of NULLs alone telling nothing of its type

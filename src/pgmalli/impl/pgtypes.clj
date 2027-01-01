@@ -217,15 +217,34 @@
                 :type-properties (cond-> {} (= :nan-or-infinite k) (assoc :gen/gen (gen/return ##NaN)))
                 :min 0 :max 0})}))
 
-(def ^:private keyword-text-schema
-  "[:pg/keyword-text t]: a keyword whose text, as the one sending sends it (accept/sent-text), t
-   takes."
+(defn- column-value
+  "Value v as a column of type t (\"x[]\" an array) holds it once written, in the class the one
+   reading reads: a keyword its text, a number the type's; v itself where pgmalli does not tell."
+  [t v]
+  (cond (and (types/element t) (or (sequential? v) (some-> v class .isArray))) (mapv #(column-value (types/element t) %) v)
+        (keyword? v) (accept/sent-text v)
+        (and (char? v) (accept/string-type? t)) (str v)
+        (not (number? v)) v
+        (and (float? v) (or (Double/isNaN (double v)) (Double/isInfinite (double v)))) (double v)
+        ;; as PostgreSQL rounds: a numeric's half away from zero, a double's half to even
+        (accept/integer-type? t) (let [n (bigint (.setScale (bigdec (if (float? v) (Math/rint (double v)) v)) 0 java.math.RoundingMode/HALF_UP))]
+                                   (if (<= Long/MIN_VALUE n Long/MAX_VALUE) (long n) n))
+        (= "numeric" t) (bigdec v)
+        (accept/number-type? t) (double v)
+        :else v))
+
+(def ^:private written-as-schema
+  "[:pg/written-as {:pg/type t} own s]: a value s takes as a column of type t holds it
+   (column-value), or as it is; one that is then no value of own, the column's own schema (an
+   Instant, a string its input reads), passes: pgmalli tells not what the column holds."
   (m/-simple-schema
-   {:type :pg/keyword-text
-    :compile (fn [_ [t] options]
-               (let [valid? (m/validator t options)]
-                 {:pred #(and (keyword? %) (valid? (accept/sent-text %)))
-                  :min 1 :max 1}))}))
+   {:type :pg/written-as
+    :compile (fn [{t :pg/type} [own s] options]
+               (let [own? (m/validator own options)
+                     valid? (m/validator s options)]
+                 {:pred (fn [v] (or (valid? v) (let [x (column-value t v)] (or (not (own? x)) (valid? x)))))
+                  :type-properties {:error/message (str "should be a value the column takes: " (pr-str (m/form s options)))}
+                  :min 2 :max 2}))}))
 
 (def ^:private whole-schema
   "[:pg/whole {:pg/class n :min lo :max hi}]: a whole number of the class named n (a BigInt, a
@@ -262,4 +281,4 @@
          {:re re-schema :string string-schema :double double-schema :pg/bytes bytes-schema
           :pg/smallint smallint-schema :pg/integer integer-schema :pg/array array-schema
           :pg/class class-schema :pg/instance instance-schema :pg/is is-schema
-          :pg/keyword-text keyword-text-schema :pg/whole whole-schema}))
+          :pg/written-as written-as-schema :pg/whole whole-schema}))
