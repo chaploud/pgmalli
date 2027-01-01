@@ -2,7 +2,8 @@
   "clojure -T:build jar      target/pgmalli.jar and pom
    clojure -T:build install  into ~/.m2
    Publishing: clojure -X:deploy with CLOJARS_USERNAME and CLOJARS_PASSWORD (a deploy token)."
-  (:require [clojure.tools.build.api :as b]))
+  (:require [clojure.string :as str]
+            [clojure.tools.build.api :as b]))
 
 (def lib 'io.github.chaploud/pgmalli)
 (defn- tag-version
@@ -31,9 +32,11 @@
                            [:url "https://github.com/chaploud/pgmalli"]
                            [:licenses [:license [:name "MIT License"] [:url "https://opensource.org/license/mit"]]]]})
   (b/copy-dir {:src-dirs ["src"] :target-dir class-dir})
-  ;; resources is also where generate! writes by default, so a file generated in this checkout
-  ;; would shadow a user's own pgmalli.edn on the classpath
-  (b/copy-dir {:src-dirs ["resources"] :target-dir class-dir :include "pgmalli/{ir.sql,impl/catalog.edn}"})
+  ;; the tracked files only: resources is also where generate! writes by default, and a file
+  ;; generated in this checkout would shadow a user's own pgmalli.edn on the classpath
+  (doseq [f (str/split-lines (or (b/git-process {:git-args ["ls-files" "resources"]})
+                                 (throw (ex-info "git lists no resources to put in the jar" {}))))]
+    (b/copy-file {:src f :target (str class-dir (subs f (count "resources")))}))
   (b/jar {:class-dir class-dir :jar-file jar-file})
   (println "built" jar-file "as" (str lib) version))
 
