@@ -3,7 +3,7 @@
 pgmalli follows [semantic versioning](https://semver.org). Before 1.0, a minor release may
 break what [Stability](README.md#stability) lists; its entry says what to do.
 
-## 0.5.0
+## 0.4.6
 
 New:
 
